@@ -1,0 +1,305 @@
+openapi: 3.0.3
+info:
+  title: scopuseye API
+  version: 1.0.0
+  description: >
+    API REST di scopuseye per estrazioni Scopus riprendibili. Autenticazione con
+    token Bearer (`scopuseye token add`); scope `ro` per le sole GET, `rw` per
+    le modifiche. Le operazioni che interrogano Elsevier (search, estimate, task)
+    consumano quota.
+servers:
+  - url: http://127.0.0.1:8480/api/v1
+security:
+  - bearer: []
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+  responses:
+    Error:
+      description: Errore
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  parameters:
+    JobId:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, format: int64, minimum: 1 }
+    TaskId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, example: t1 }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string, enum: [invalid_request, unauthorized, forbidden, not_found, conflict, too_large, unsupported_media_type, quota_exhausted, no_api_key, upstream_error, canceled, internal, method_not_allowed] }
+            message: { type: string }
+    Version:
+      type: object
+      properties: { name: { type: string }, version: { type: string }, credits: { type: string } }
+    Quota:
+      type: object
+      properties:
+        api: { type: string, enum: [scopus_search, scopus_abstract, sd_article] }
+        limit: { type: integer }
+        remaining: { type: integer }
+        reset: { type: string, format: date-time }
+        updated: { type: string, format: date-time }
+    Document:
+      type: object
+      properties:
+        eid: { type: string }
+        scopus_id: { type: string }
+        doi: { type: string }
+        title: { type: string }
+        creator: { type: string }
+        source: { type: string }
+        issn: { type: string }
+        cover_date: { type: string }
+        year: { type: integer }
+        cited_by: { type: integer }
+        subtype: { type: string }
+        agg_type: { type: string }
+        open_access: { type: boolean }
+        abstract: { type: string }
+        keywords: { type: array, items: { type: string } }
+        authors: { type: array, items: { type: object } }
+        affiliations: { type: array, items: { type: object } }
+        enriched: { type: integer, description: "0 no, 1 sì, 2 non disponibile" }
+        references: { type: array, items: { type: object } }
+    FileRec:
+      type: object
+      properties:
+        eid: { type: string }
+        fmt: { type: string, enum: [pdf, xml] }
+        status: { type: string, enum: [ok, no_entitlement, not_oa, not_available, error] }
+        source: { type: string }
+        detail: { type: string }
+        sha256: { type: string }
+        size: { type: integer }
+    Job:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        query: { type: string }
+        view: { type: string, enum: [STANDARD, COMPLETE] }
+        split: { type: string, enum: [none, year] }
+        status: { type: string, enum: [pending, running, paused_quota, paused, done, error] }
+        error: { type: string }
+        resume_at: { type: string, format: date-time }
+        created: { type: string, format: date-time }
+        updated: { type: string, format: date-time }
+        parts: { type: integer }
+        parts_done: { type: integer }
+        fetched: { type: integer }
+        total: { type: integer }
+    Estimate:
+      type: object
+      properties:
+        total: { type: integer }
+        search_calls: { type: integer }
+        enrich_calls: { type: integer }
+        search_weeks: { type: number }
+        enrich_weeks: { type: number }
+        search_quota_week: { type: integer }
+        enrich_quota_week: { type: integer }
+    NewJob:
+      type: object
+      required: [query]
+      additionalProperties: false
+      properties:
+        name: { type: string }
+        query: { type: string }
+        view: { type: string, enum: [STANDARD, COMPLETE] }
+        split: { type: string, enum: [none, year] }
+        year_from: { type: integer }
+        year_to: { type: integer }
+    TaskReq:
+      type: object
+      required: [kind]
+      additionalProperties: false
+      properties:
+        kind: { type: string, enum: [job_run, enrich, fetch] }
+        job_id: { type: integer, description: obbligatorio per job_run }
+        wait: { type: boolean }
+        min_cited: { type: integer }
+        year_from: { type: integer }
+        year_to: { type: integer }
+        limit: { type: integer }
+        workers: { type: integer, maximum: 16 }
+        formats: { type: array, items: { type: string, enum: [pdf, xml] } }
+        sources: { type: array, items: { type: string, enum: [elsevier, oa] } }
+        retry: { type: array, items: { type: string } }
+    Task:
+      type: object
+      properties:
+        id: { type: string }
+        kind: { type: string }
+        job_id: { type: integer }
+        status: { type: string, enum: [running, done, paused_quota, canceled, error] }
+        started: { type: string, format: date-time }
+        ended: { type: string, format: date-time }
+        error: { type: string }
+        summary: { type: string }
+        log: { type: array, items: { type: string } }
+paths:
+  /health:
+    get:
+      summary: Stato del servizio (pubblico)
+      security: []
+      responses: { '200': { description: ok } }
+  /openapi.yaml:
+    get:
+      summary: Questa specifica (pubblico)
+      security: []
+      responses: { '200': { description: YAML } }
+  /version:
+    get:
+      summary: Versione
+      responses: { '200': { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/Version' } } } } }
+  /quota:
+    get:
+      summary: Ultimo stato noto delle quote Elsevier
+      responses: { '200': { description: ok, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Quota' } } } } } }
+  /quota/forget:
+    post:
+      summary: Dimentica lo stato noto delle quote
+      responses: { '204': { description: fatto } }
+  /search:
+    post:
+      summary: Ricerca Scopus (non salva; consuma quota Search)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              additionalProperties: false
+              properties:
+                query: { type: string }
+                view: { type: string }
+                limit: { type: integer, maximum: 2000 }
+                sort: { type: string }
+                count_only: { type: boolean }
+      responses:
+        '200': { description: risultati }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /estimate:
+    post:
+      summary: Stima di chiamate e settimane di quota
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              additionalProperties: false
+              properties: { query: { type: string }, view: { type: string } }
+      responses:
+        '200':
+          description: stima
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Estimate' }
+  /jobs:
+    get:
+      summary: Elenco job
+      responses: { '200': { description: ok, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Job' } } } } } }
+    post:
+      summary: Crea un job
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/NewJob' } } }
+      responses:
+        '201': { description: creato }
+        '400': { $ref: '#/components/responses/Error' }
+  /jobs/{id}:
+    parameters: [ { $ref: '#/components/parameters/JobId' } ]
+    get:
+      summary: Dettaglio job con partizioni e statistiche
+      responses: { '200': { description: ok }, '404': { $ref: '#/components/responses/Error' } }
+    delete:
+      summary: Elimina un job (i documenti restano)
+      responses: { '204': { description: eliminato }, '409': { $ref: '#/components/responses/Error' } }
+  /tasks:
+    get:
+      summary: Elenco task in background
+      responses: { '200': { description: ok, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Task' } } } } } }
+    post:
+      summary: Avvia un task (job_run, enrich, fetch)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/TaskReq' } } }
+      responses:
+        '202': { description: avviato }
+        '409': { description: stesso task già in esecuzione }
+  /tasks/{id}:
+    parameters: [ { $ref: '#/components/parameters/TaskId' } ]
+    get:
+      summary: Stato e log di un task
+      responses: { '200': { description: ok }, '404': { $ref: '#/components/responses/Error' } }
+  /tasks/{id}/cancel:
+    parameters: [ { $ref: '#/components/parameters/TaskId' } ]
+    post:
+      summary: Annulla un task (lo stato del job resta riprendibile)
+      responses: { '202': { description: richiesta accettata } }
+  /tasks/{id}/events:
+    parameters: [ { $ref: '#/components/parameters/TaskId' } ]
+    get:
+      summary: Eventi del task in Server-Sent Events (snapshot, log, status)
+      description: >
+        Il token va inviato nell'header Authorization (non nell'URL): usare fetch
+        con streaming o una libreria SSE che supporti gli header.
+      responses: { '200': { description: stream, content: { text/event-stream: { schema: { type: string } } } } }
+  /documents:
+    get:
+      summary: Documenti locali, filtrati e paginati
+      parameters:
+        - { name: job, in: query, schema: { type: integer } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: year_from, in: query, schema: { type: integer } }
+        - { name: year_to, in: query, schema: { type: integer } }
+        - { name: min_cited, in: query, schema: { type: integer } }
+        - { name: enriched, in: query, schema: { type: string, enum: [yes, no] } }
+        - { name: pdf, in: query, schema: { type: string, enum: [yes, no] } }
+        - { name: sort, in: query, schema: { type: string, enum: [cited, -cited, year, -year, title, eid] } }
+        - { name: offset, in: query, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 500 } }
+      responses: { '200': { description: pagina } }
+  /documents/{id}:
+    get:
+      summary: Dettaglio documento per EID o DOI (il DOI può contenere "/")
+      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
+      responses: { '200': { description: ok }, '404': { $ref: '#/components/responses/Error' } }
+  /stats:
+    get:
+      summary: Conteggi (documenti, arricchimenti, file)
+      parameters: [ { name: job, in: query, schema: { type: integer } } ]
+      responses: { '200': { description: ok } }
+  /export:
+    get:
+      summary: Export in streaming
+      parameters:
+        - { name: format, in: query, schema: { type: string, enum: [jsonl, csv, bibtex, ris] } }
+        - { name: job, in: query, schema: { type: integer } }
+        - { name: refs, in: query, schema: { type: boolean } }
+      responses: { '200': { description: file } }
+  /files/{eid}/{fmt}:
+    get:
+      summary: Scarica un full text salvato
+      parameters:
+        - { name: eid, in: path, required: true, schema: { type: string } }
+        - { name: fmt, in: path, required: true, schema: { type: string, enum: [pdf, xml] } }
+      responses: { '200': { description: file }, '404': { $ref: '#/components/responses/Error' } }

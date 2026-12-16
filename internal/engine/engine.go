@@ -1,0 +1,350 @@
+// Package engine orchestra job di estrazione massiva riprendibili e
+// l'arricchimento (abstract + riferimenti) rispettando le quote.
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/guidocauli/scopuseye/internal/oa"
+	"github.com/guidocauli/scopuseye/internal/scopus"
+	"github.com/guidocauli/scopuseye/internal/store"
+)
+
+type Engine struct {
+	Client *scopus.Client
+	Store  *store.Store
+	// OA e FilesDir servono al download del full text (Fetch).
+	OA       *oa.Client
+	FilesDir string
+	// Log riceve messaggi di avanzamento (può essere nil).
+	Log func(format string, args ...any)
+	// Wait: a quota esaurita attende il reset invece di sospendere il job.
+	Wait bool
+	// ResetMargin: attesa aggiuntiva dopo il reset (default 5s).
+	ResetMargin time.Duration
+}
+
+func (e *Engine) logf(f string, a ...any) {
+	if e.Log != nil {
+		e.Log(f, a...)
+	}
+}
+
+// ErrPaused: lavoro sospeso (quota esaurita); il job è riprendibile.
+type ErrPaused struct{ QuotaErr *scopus.QuotaError }
+
+func (p *ErrPaused) Error() string {
+	return "sospeso: " + p.QuotaErr.Error() + " — lo stato è salvato: rilancia lo stesso comando dopo il reset"
+}
+
+// InvalidJobError: parametri del job non validi.
+type InvalidJobError struct{ Msg string }
+
+func (e *InvalidJobError) Error() string { return e.Msg }
+
+func badJob(format string, a ...any) error { return &InvalidJobError{Msg: fmt.Sprintf(format, a...)} }
+
+// NewJob crea un job; con split "year" crea una partizione per anno.
+func NewJob(st *store.Store, name, query, view, split string, yearFrom, yearTo int) (int64, error) {
+	view = strings.ToUpper(view)
+	if view == "" {
+		view = "STANDARD"
+	}
+	if view != "STANDARD" && view != "COMPLETE" {
+		return 0, badJob("vista non valida %q (STANDARD|COMPLETE)", view)
+	}
+	if strings.TrimSpace(query) == "" {
+		return 0, badJob("query vuota")
+	}
+	var parts []store.PartSpec
+	switch split {
+	case "", "none":
+		split = "none"
+		parts = []store.PartSpec{{Label: "tutto", Query: query}}
+	case "year":
+		if yearFrom <= 0 || yearTo < yearFrom {
+			return 0, badJob("--split year richiede un intervallo di anni valido (DA-A)")
+		}
+		for y := yearFrom; y <= yearTo; y++ {
+			parts = append(parts, store.PartSpec{
+				Label: fmt.Sprint(y),
+				Query: fmt.Sprintf("(%s) AND PUBYEAR IS %d", query, y),
+			})
+		}
+	default:
+		return 0, badJob("split non supportato %q (none|year)", split)
+	}
+	return st.CreateJob(name, query, view, split, parts)
+}
+
+// RunJob esegue (o riprende) un job fino al termine, alla sospensione per
+// quota o all'annullamento del contesto.
+func (e *Engine) RunJob(ctx context.Context, jobID int64) error {
+	job, err := e.Store.GetJob(jobID)
+	if err != nil {
+		return err
+	}
+	if job == nil {
+		return fmt.Errorf("job %d inesistente", jobID)
+	}
+	if err := e.Store.SetJobStatus(jobID, "running", "", time.Time{}); err != nil {
+		return err
+	}
+	runErr := e.runParts(ctx, job)
+	switch {
+	case runErr == nil:
+		_ = e.Store.SetJobStatus(jobID, "done", "", time.Time{})
+	case errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded):
+		_ = e.Store.SetJobStatus(jobID, "paused", "interrotto", time.Time{})
+	default:
+		var qe *scopus.QuotaError
+		if errors.As(runErr, &qe) {
+			_ = e.Store.SetJobStatus(jobID, "paused_quota", qe.Error(), qe.Reset)
+			return &ErrPaused{QuotaErr: qe}
+		}
+		_ = e.Store.SetJobStatus(jobID, "error", runErr.Error(), time.Time{})
+	}
+	return runErr
+}
+
+func (e *Engine) runParts(ctx context.Context, job *store.Job) error {
+	parts, err := e.Store.Parts(job.ID)
+	if err != nil {
+		return err
+	}
+	for _, p := range parts {
+		if p.Done {
+			continue
+		}
+		if err := e.runPart(ctx, job, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) runPart(ctx context.Context, job *store.Job, p store.Part) error {
+	staleRetried := false
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		cursor := p.Cursor
+		if cursor == "" {
+			cursor = "*"
+		}
+		page, raw, err := e.Client.Search(ctx, scopus.SearchParams{Query: p.Query, View: job.View, Cursor: cursor})
+		if err != nil {
+			var qe *scopus.QuotaError
+			if errors.As(err, &qe) && e.Wait {
+				if werr := e.waitUntil(ctx, qe); werr != nil {
+					return werr
+				}
+				continue
+			}
+			// cursore scaduto/non valido: si riparte dall'inizio della partizione
+			var he *scopus.HTTPError
+			if errors.As(err, &he) && he.Status == 400 && cursor != "*" && !staleRetried {
+				e.logf("[%s] cursore non più valido, riparto dalla prima pagina", p.Label)
+				staleRetried = true
+				if rerr := e.Store.ResetPartCursor(p.ID); rerr != nil {
+					return rerr
+				}
+				p.Cursor, p.Fetched = "", 0
+				continue
+			}
+			return err
+		}
+		_ = raw // il corpo grezzo delle ricerche non viene conservato: occuperebbe molto spazio
+		done := len(page.Docs) == 0 || page.NextCursor == "" || page.NextCursor == cursor ||
+			(page.Total > 0 && p.Fetched+len(page.Docs) >= page.Total)
+		np, err := e.Store.SavePage(p, page.Docs, page.NextCursor, page.Total, done)
+		if err != nil {
+			return err
+		}
+		p = np
+		e.logf("[%s] %d/%d", p.Label, p.Fetched, max(p.Total, p.Fetched))
+		if done {
+			return nil
+		}
+	}
+}
+
+func (e *Engine) waitUntil(ctx context.Context, qe *scopus.QuotaError) error {
+	margin := e.ResetMargin
+	if margin <= 0 {
+		margin = 5 * time.Second
+	}
+	d := time.Until(qe.Reset) + margin
+	if d < time.Second {
+		d = time.Second
+	}
+	e.logf("quota %s esaurita: attendo fino a %s", qe.API, qe.Reset.Local().Format("Mon 02 Jan 15:04"))
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// EnrichOpts seleziona e limita l'arricchimento.
+type EnrichOpts struct {
+	JobID    int64 // 0 = tutti i documenti
+	MinCited int
+	YearFrom int
+	YearTo   int
+	Limit    int // massimo di chiamate in questa esecuzione (0 = tutte)
+	Workers  int
+}
+
+type EnrichResult struct{ OK, Unavailable, Failed, Remaining int }
+
+// Enrich recupera abstract e riferimenti, in ordine di priorità (più citati
+// per primi). Si ferma, senza errori fatali, a quota esaurita.
+func (e *Engine) Enrich(ctx context.Context, o EnrichOpts) (EnrichResult, error) {
+	var res EnrichResult
+	if o.Workers <= 0 {
+		o.Workers = 4
+	}
+	targets, err := e.Store.PendingEnrich(o.JobID, o.MinCited, o.YearFrom, o.YearTo, o.Limit)
+	if err != nil {
+		return res, err
+	}
+	e.logf("da arricchire: %d documenti", len(targets))
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	ch := make(chan store.PendingTarget)
+	var mu sync.Mutex
+	var firstErr error
+	var wg sync.WaitGroup
+	fail := func(err error) {
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		mu.Unlock()
+		cancel()
+	}
+	for i := 0; i < o.Workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for t := range ch {
+				for ctx.Err() == nil {
+					state, err := e.enrichOne(ctx, t)
+					if err == nil {
+						mu.Lock()
+						if state == 1 {
+							res.OK++
+						} else {
+							res.Unavailable++
+						}
+						n := res.OK + res.Unavailable
+						mu.Unlock()
+						if n%100 == 0 {
+							e.logf("arricchiti %d", n)
+						}
+						break
+					}
+					var qe *scopus.QuotaError
+					if errors.As(err, &qe) && e.Wait {
+						if werr := e.waitUntil(ctx, qe); werr != nil {
+							fail(werr)
+						}
+						continue // stesso documento dopo il reset
+					}
+					if ctx.Err() == nil && !errors.As(err, &qe) {
+						mu.Lock()
+						res.Failed++ // la quota esaurita è una pausa, non un errore
+						mu.Unlock()
+					}
+					fail(err)
+					break
+				}
+			}
+		}()
+	}
+feed:
+	for _, t := range targets {
+		select {
+		case ch <- t:
+		case <-ctx.Done():
+			break feed
+		}
+	}
+	close(ch)
+	wg.Wait()
+	res.Remaining = len(targets) - res.OK - res.Unavailable
+	if firstErr != nil {
+		var qe *scopus.QuotaError
+		if errors.As(firstErr, &qe) {
+			return res, &ErrPaused{QuotaErr: qe}
+		}
+		return res, firstErr
+	}
+	return res, ctx.Err()
+}
+
+// enrichOne arricchisce un documento. Restituisce lo stato salvato (1 ok,
+// 2 non disponibile). Un NotFound non è un errore: si registra e si prosegue.
+func (e *Engine) enrichOne(ctx context.Context, t store.PendingTarget) (int, error) {
+	d, raw, err := e.Client.Abstract(ctx, t.EID, false)
+	if errors.Is(err, scopus.ErrNotFound) && t.DOI != "" {
+		d, raw, err = e.Client.Abstract(ctx, t.DOI, true)
+	}
+	if errors.Is(err, scopus.ErrNotFound) {
+		return 2, e.Store.SaveEnrichment(t.EID, nil, 2)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if raw != nil {
+		if perr := e.Store.PutRaw("abstract:"+t.EID, raw); perr != nil {
+			return 0, perr
+		}
+	}
+	return 1, e.Store.SaveEnrichment(t.EID, d, 1)
+}
+
+// Estimate stima le chiamate e le settimane di quota per un'estrazione.
+type Estimate struct {
+	Total           int     `json:"total"`
+	SearchCalls     int     `json:"search_calls"`
+	EnrichCalls     int     `json:"enrich_calls"`
+	SearchWeeks     float64 `json:"search_weeks"`
+	EnrichWeeks     float64 `json:"enrich_weeks"`
+	SearchQuotaWeek int     `json:"search_quota_week"`
+	EnrichQuotaWeek int     `json:"enrich_quota_week"`
+}
+
+// DefaultSearchQuota e DefaultEnrichQuota sono i valori tipici delle API key
+// di default; i valori reali si leggono dagli header X-RateLimit-*.
+const (
+	DefaultSearchQuota = 20000
+	DefaultEnrichQuota = 5000
+)
+
+func MakeEstimate(total int, view string, searchQuota, enrichQuota int) Estimate {
+	if searchQuota <= 0 {
+		searchQuota = DefaultSearchQuota
+	}
+	if enrichQuota <= 0 {
+		enrichQuota = DefaultEnrichQuota
+	}
+	ps := scopus.PageSize(view, 0)
+	e := Estimate{Total: total, SearchQuotaWeek: searchQuota, EnrichQuotaWeek: enrichQuota}
+	e.SearchCalls = (total + ps - 1) / ps
+	e.EnrichCalls = total
+	e.SearchWeeks = float64(e.SearchCalls) / float64(searchQuota)
+	e.EnrichWeeks = float64(e.EnrichCalls) / float64(enrichQuota)
+	return e
+}

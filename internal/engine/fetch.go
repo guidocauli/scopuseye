@@ -1,0 +1,338 @@
+package engine
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/guidocauli/scopuseye/internal/oa"
+	"github.com/guidocauli/scopuseye/internal/scopus"
+	"github.com/guidocauli/scopuseye/internal/store"
+)
+
+// FetchOpts configura il download del full text.
+type FetchOpts struct {
+	JobID    int64
+	MinCited int
+	YearFrom int
+	YearTo   int
+	Limit    int // massimo di documenti in questa esecuzione (0 = tutti)
+	Workers  int
+	Formats  []string // pdf, xml
+	Elsevier bool     // via Article Retrieval (richiede entitlement)
+	OA       bool     // via Unpaywall (solo versioni open access)
+	Retry    []string // stati da ritentare oltre ai documenti mai provati; "all"
+	DryRun   bool
+}
+
+type FetchResult struct {
+	OK, NoEntitlement, NotOA, NotAvailable, Errors int
+	Remaining                                      int
+	NoDOI                                          int
+	Pending                                        int            // solo dry-run
+	Prefixes                                       map[string]int // solo dry-run: prefisso DOI -> n
+}
+
+// elsevierDOI: i DOI Elsevier (ScienceDirect) iniziano con 10.1016.
+func elsevierDOI(doi string) bool { return strings.HasPrefix(strings.ToLower(doi), "10.1016/") }
+
+// SafeName ricava un nome di file sicuro da un DOI.
+func SafeName(doi string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(doi) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	s := strings.TrimLeft(b.String(), ".")
+	if s == "" {
+		s = "doc"
+	}
+	if len(s) > 150 {
+		s = s[:150]
+	}
+	return s
+}
+
+func validFormat(f string) bool { return f == "pdf" || f == "xml" }
+
+func acceptFor(f string) string {
+	if f == "xml" {
+		return "text/xml"
+	}
+	return "application/pdf"
+}
+
+func validBody(f string, b []byte) bool {
+	if f == "pdf" {
+		return oa.IsPDF(b)
+	}
+	t := strings.TrimSpace(string(b[:min(len(b), 256)]))
+	return strings.HasPrefix(t, "<")
+}
+
+// savePath scrive atomicamente il file e ne calcola l'hash.
+func (e *Engine) savePath(year int, doi, f string, data []byte) (path, sum string, err error) {
+	sub := "nd"
+	if year > 0 {
+		sub = strconv.Itoa(year)
+	}
+	dir := filepath.Join(e.FilesDir, sub)
+	if err = os.MkdirAll(dir, 0o750); err != nil {
+		return
+	}
+	path = filepath.Join(dir, SafeName(doi)+"."+f)
+	tmp, err := os.CreateTemp(dir, ".part-*")
+	if err != nil {
+		return
+	}
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.Write(data); err != nil {
+		tmp.Close()
+		return
+	}
+	if err = tmp.Close(); err != nil {
+		return
+	}
+	if err = os.Chmod(tmp.Name(), 0o640); err != nil {
+		return
+	}
+	if err = os.Rename(tmp.Name(), path); err != nil {
+		return
+	}
+	h := sha256.Sum256(data)
+	return path, hex.EncodeToString(h[:]), nil
+}
+
+// fetchFormat prova le fonti in ordine (Elsevier, poi OA) per un formato.
+// Gli errori fatali (quota, annullamento) sono restituiti come err; gli
+// esiti per documento finiscono nel record.
+func (e *Engine) fetchFormat(ctx context.Context, t store.FetchTarget, f string, o FetchOpts) (store.FileRec, error) {
+	rec := store.FileRec{EID: t.EID, Fmt: f}
+	denied := false
+	var notes []string
+
+	finish := func(data []byte, source, detail string) (store.FileRec, error) {
+		p, sum, err := e.savePath(t.Year, t.DOI, f, data)
+		if err != nil {
+			return rec, err
+		}
+		rec.Status, rec.Source, rec.Detail, rec.Path, rec.SHA256, rec.Size = store.FileOK, source, detail, p, sum, int64(len(data))
+		return rec, nil
+	}
+
+	if o.Elsevier && elsevierDOI(t.DOI) {
+		data, err := e.Client.Article(ctx, t.DOI, acceptFor(f))
+		var he *scopus.HTTPError
+		switch {
+		case err == nil && validBody(f, data):
+			return finish(data, "elsevier", "")
+		case err == nil:
+			denied = true
+			notes = append(notes, "elsevier: risposta non "+f+" (probabile solo abstract)")
+		case errors.As(err, &he) && (he.Status == 401 || he.Status == 403):
+			denied = true
+			notes = append(notes, "elsevier: non autorizzato")
+		case errors.Is(err, scopus.ErrNotFound):
+			notes = append(notes, "elsevier: non presente su ScienceDirect")
+		default:
+			var qe *scopus.QuotaError
+			if errors.As(err, &qe) || ctx.Err() != nil {
+				return rec, err
+			}
+			rec.Status, rec.Source, rec.Detail = store.FileError, "elsevier", err.Error()
+			return rec, nil
+		}
+	}
+
+	if f == "pdf" && o.OA && e.OA != nil {
+		isOA, locs, err := e.OA.Lookup(ctx, t.DOI)
+		switch {
+		case errors.Is(err, oa.ErrNotFound):
+			notes = append(notes, "unpaywall: DOI sconosciuto")
+		case err != nil:
+			if ctx.Err() != nil {
+				return rec, ctx.Err()
+			}
+			rec.Status, rec.Source, rec.Detail = store.FileError, "unpaywall", err.Error()
+			return rec, nil
+		case !isOA || len(locs) == 0:
+			notes = append(notes, "unpaywall: nessuna versione OA con PDF diretto")
+		default:
+			var lastErr error
+			for i, l := range locs {
+				if i >= 3 {
+					break
+				}
+				data, derr := e.OA.DownloadPDF(ctx, l.PDFURL)
+				if derr == nil {
+					return finish(data, "unpaywall", strings.TrimSpace(l.License+" "+l.Version))
+				}
+				if ctx.Err() != nil {
+					return rec, ctx.Err()
+				}
+				lastErr = derr
+			}
+			rec.Status, rec.Source, rec.Detail = store.FileError, "unpaywall", "download fallito: "+lastErr.Error()
+			return rec, nil
+		}
+	}
+
+	rec.Detail = strings.Join(notes, "; ")
+	switch {
+	case denied:
+		rec.Status = store.FileNoEntitlement
+	case f == "xml":
+		rec.Status = store.FileNotAvailable
+	default:
+		rec.Status = store.FileNotOA
+	}
+	return rec, nil
+}
+
+// Fetch scarica full text (PDF/XML) in ordine di priorità (più citati prima).
+// Elsevier solo dove l'abbonamento lo consente; per il resto solo versioni
+// open access dichiarate. Si ferma, riprendibile, a quota esaurita.
+func (e *Engine) Fetch(ctx context.Context, o FetchOpts) (FetchResult, error) {
+	var res FetchResult
+	if len(o.Formats) == 0 {
+		o.Formats = []string{"pdf"}
+	}
+	for _, f := range o.Formats {
+		if !validFormat(f) {
+			return res, fmt.Errorf("formato %q non valido (pdf|xml)", f)
+		}
+	}
+	if !o.Elsevier && !o.OA {
+		return res, errors.New("nessuna fonte abilitata (elsevier|oa)")
+	}
+	if o.OA && (e.OA == nil || e.OA.Email == "") {
+		return res, errors.New("la fonte OA richiede unpaywall_email nel profilo (o SCOPUSEYE_UNPAYWALL_EMAIL); in alternativa --source elsevier")
+	}
+	if o.Workers <= 0 {
+		o.Workers = 3
+	}
+	if e.FilesDir == "" {
+		return res, errors.New("directory dei file non impostata")
+	}
+
+	type job struct {
+		t store.FetchTarget
+		f string
+	}
+	var jobs []job
+	seen := map[string]bool{}
+	res.Prefixes = map[string]int{}
+	for _, f := range o.Formats {
+		ts, noDOI, err := e.Store.PendingFetch(o.JobID, o.MinCited, o.YearFrom, o.YearTo, o.Limit, f, o.Retry)
+		if err != nil {
+			return res, err
+		}
+		res.NoDOI = noDOI
+		for _, t := range ts {
+			jobs = append(jobs, job{t, f})
+			if !seen[t.EID] {
+				seen[t.EID] = true
+				pre, _, _ := strings.Cut(t.DOI, "/")
+				res.Prefixes[pre]++
+			}
+		}
+	}
+	res.Pending = len(jobs)
+	if o.DryRun {
+		return res, nil
+	}
+	e.logf("da scaricare: %d file (%d documenti senza DOI esclusi)", len(jobs), res.NoDOI)
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ch := make(chan job)
+	var mu sync.Mutex
+	var firstErr error
+	var wg sync.WaitGroup
+	fail := func(err error) {
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		mu.Unlock()
+		cancel()
+	}
+	count := func(st string) {
+		switch st {
+		case store.FileOK:
+			res.OK++
+		case store.FileNoEntitlement:
+			res.NoEntitlement++
+		case store.FileNotOA:
+			res.NotOA++
+		case store.FileNotAvailable:
+			res.NotAvailable++
+		default:
+			res.Errors++
+		}
+	}
+	for i := 0; i < o.Workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range ch {
+				for ctx.Err() == nil {
+					rec, err := e.fetchFormat(ctx, j.t, j.f, o)
+					if err == nil {
+						if perr := e.Store.PutFile(rec); perr != nil {
+							fail(perr)
+							break
+						}
+						mu.Lock()
+						count(rec.Status)
+						n := res.OK + res.NoEntitlement + res.NotOA + res.NotAvailable + res.Errors
+						mu.Unlock()
+						if n%50 == 0 {
+							e.logf("elaborati %d", n)
+						}
+						break
+					}
+					var qe *scopus.QuotaError
+					if errors.As(err, &qe) && e.Wait {
+						if werr := e.waitUntil(ctx, qe); werr != nil {
+							fail(werr)
+						}
+						continue
+					}
+					fail(err)
+					break
+				}
+			}
+		}()
+	}
+feed:
+	for _, j := range jobs {
+		select {
+		case ch <- j:
+		case <-ctx.Done():
+			break feed
+		}
+	}
+	close(ch)
+	wg.Wait()
+	res.Remaining = len(jobs) - (res.OK + res.NoEntitlement + res.NotOA + res.NotAvailable + res.Errors)
+	if firstErr != nil {
+		var qe *scopus.QuotaError
+		if errors.As(firstErr, &qe) {
+			return res, &ErrPaused{QuotaErr: qe}
+		}
+		return res, firstErr
+	}
+	return res, ctx.Err()
+}

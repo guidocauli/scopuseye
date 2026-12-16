@@ -1,0 +1,181 @@
+package store
+
+import (
+	"database/sql"
+	"time"
+
+	"github.com/guidocauli/scopuseye/internal/model"
+)
+
+type Job struct {
+	ID        int64     `json:"id"`
+	Name      string    `json:"name"`
+	Query     string    `json:"query"`
+	View      string    `json:"view"`
+	Split     string    `json:"split"`
+	Status    string    `json:"status"` // pending | running | paused_quota | paused | done | error
+	Error     string    `json:"error,omitempty"`
+	ResumeAt  time.Time `json:"resume_at,omitempty"`
+	Created   time.Time `json:"created"`
+	Updated   time.Time `json:"updated"`
+	Parts     int       `json:"parts"`
+	PartsDone int       `json:"parts_done"`
+	Fetched   int       `json:"fetched"`
+	Total     int       `json:"total"` // somma dei totali noti (-1 escluso)
+}
+
+type Part struct {
+	ID      int64  `json:"id"`
+	JobID   int64  `json:"job_id"`
+	Label   string `json:"label"`
+	Query   string `json:"query"`
+	Cursor  string `json:"-"` // interno: non esposto dall'API
+	Total   int    `json:"total"`
+	Fetched int    `json:"fetched"`
+	Done    bool   `json:"done"`
+}
+
+type PartSpec struct{ Label, Query string }
+
+// CreateJob crea un job con le sue partizioni.
+func (s *Store) CreateJob(name, query, view, split string, parts []PartSpec) (int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	res, err := tx.Exec(`INSERT INTO jobs(name,query,view,split,status,created,updated) VALUES(?,?,?,?, 'pending',?,?)`,
+		name, query, view, split, now, now)
+	if err != nil {
+		return 0, err
+	}
+	id, _ := res.LastInsertId()
+	for _, p := range parts {
+		if _, err := tx.Exec(`INSERT INTO job_parts(job_id,label,query) VALUES(?,?,?)`, id, p.Label, p.Query); err != nil {
+			return 0, err
+		}
+	}
+	return id, tx.Commit()
+}
+
+const jobSel = `SELECT j.id,j.name,j.query,j.view,j.split,j.status,j.error,j.resume_at,j.created,j.updated,
+ (SELECT COUNT(*) FROM job_parts WHERE job_id=j.id),
+ (SELECT COUNT(*) FROM job_parts WHERE job_id=j.id AND done=1),
+ (SELECT COALESCE(SUM(fetched),0) FROM job_parts WHERE job_id=j.id),
+ (SELECT COALESCE(SUM(CASE WHEN total>0 THEN total ELSE 0 END),0) FROM job_parts WHERE job_id=j.id)
+ FROM jobs j`
+
+func scanJob(r scanner) (Job, error) {
+	var j Job
+	var resume, cr, up int64
+	err := r.Scan(&j.ID, &j.Name, &j.Query, &j.View, &j.Split, &j.Status, &j.Error, &resume, &cr, &up,
+		&j.Parts, &j.PartsDone, &j.Fetched, &j.Total)
+	if resume > 0 {
+		j.ResumeAt = time.Unix(resume, 0)
+	}
+	j.Created, j.Updated = time.Unix(cr, 0), time.Unix(up, 0)
+	return j, err
+}
+
+func (s *Store) GetJob(id int64) (*Job, error) {
+	j, err := scanJob(s.db.QueryRow(jobSel+` WHERE j.id=?`, id))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &j, nil
+}
+
+func (s *Store) ListJobs() ([]Job, error) {
+	rows, err := s.db.Query(jobSel + ` ORDER BY j.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Job
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteJob(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM jobs WHERE id=?`, id)
+	return err
+}
+
+func (s *Store) SetJobStatus(id int64, status, errMsg string, resumeAt time.Time) error {
+	var r int64
+	if !resumeAt.IsZero() {
+		r = resumeAt.Unix()
+	}
+	_, err := s.db.Exec(`UPDATE jobs SET status=?,error=?,resume_at=?,updated=? WHERE id=?`,
+		status, errMsg, r, time.Now().Unix(), id)
+	return err
+}
+
+// Parts restituisce le partizioni del job in ordine.
+func (s *Store) Parts(jobID int64) ([]Part, error) {
+	rows, err := s.db.Query(`SELECT id,job_id,label,query,cursor,total,fetched,done FROM job_parts WHERE job_id=? ORDER BY id`, jobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Part
+	for rows.Next() {
+		var p Part
+		var d int
+		if err := rows.Scan(&p.ID, &p.JobID, &p.Label, &p.Query, &p.Cursor, &p.Total, &p.Fetched, &d); err != nil {
+			return nil, err
+		}
+		p.Done = d == 1
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// SavePage registra in un'unica transazione i documenti di una pagina e
+// il nuovo stato della partizione (cursore, contatori): un'interruzione
+// non può mai lasciare cursore e dati disallineati.
+func (s *Store) SavePage(part Part, docs []model.Document, nextCursor string, total int, done bool) (Part, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return part, err
+	}
+	defer tx.Rollback()
+	for _, d := range docs {
+		if err := upsertSearchDoc(tx, d); err != nil {
+			return part, err
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO job_docs(job_id,eid) VALUES(?,?)`, part.JobID, d.EID); err != nil {
+			return part, err
+		}
+	}
+	part.Fetched += len(docs)
+	part.Cursor = nextCursor
+	if total >= 0 {
+		part.Total = total
+	}
+	part.Done = done
+	if _, err := tx.Exec(`UPDATE job_parts SET cursor=?,total=?,fetched=?,done=? WHERE id=?`,
+		part.Cursor, part.Total, part.Fetched, boolInt(done), part.ID); err != nil {
+		return part, err
+	}
+	if _, err := tx.Exec(`UPDATE jobs SET updated=? WHERE id=?`, time.Now().Unix(), part.JobID); err != nil {
+		return part, err
+	}
+	return part, tx.Commit()
+}
+
+// ResetPartCursor riparte da "*" (cursore scaduto) azzerando il conteggio.
+func (s *Store) ResetPartCursor(partID int64) error {
+	_, err := s.db.Exec(`UPDATE job_parts SET cursor='',fetched=0 WHERE id=?`, partID)
+	return err
+}

@@ -1,0 +1,6 @@
+/scopuseye
+/mockscopus
+/gui/scopuseye-gui
+*.db
+*.db-wal
+*.db-shm
