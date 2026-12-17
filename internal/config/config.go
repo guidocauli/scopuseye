@@ -26,6 +26,9 @@ type Server struct {
 	TLSCert      string   `toml:"tls_cert"`
 	TLSKey       string   `toml:"tls_key"`
 	AllowOrigins []string `toml:"allow_origins"` // origini CORS per i frontend web
+	// OutputRoot: radice delle cartelle di output dei job create via API
+	// (default: <data_dir>/output).
+	OutputRoot string `toml:"output_root"`
 }
 
 type Config struct {
@@ -47,6 +50,7 @@ default_profile = "cnr"
 # tls_cert      = ""
 # tls_key       = ""
 # allow_origins = ["https://frontend.example.org"]   # CORS: origini esatte
+# output_root   = "/srv/scopuseye/output"            # radice delle cartelle di output dei job (default <data_dir>/output)
 
 [profiles.cnr]
 apikey    = ""   # API key dal portale sviluppatori Elsevier

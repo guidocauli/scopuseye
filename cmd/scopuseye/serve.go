@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -53,6 +54,7 @@ func cmdServe(ctx context.Context, args []string) error {
 	key := fs.String("tls-key", "", "chiave TLS")
 	origins := fs.String("allow-origin", "", "origini CORS ammesse, separate da virgola")
 	noAuth := fs.Bool("no-auth", false, "nessuna autenticazione (solo sviluppo, solo loopback)")
+	outRoot := fs.String("output-root", "", "radice delle cartelle di output dei job create via API (default <data_dir>/output)")
 	plain := fs.Bool("allow-plain-http", false, "consente HTTP in chiaro fuori da loopback (es. dietro reverse proxy TLS)")
 	if _, err := parse(fs, args); err != nil {
 		return err
@@ -64,6 +66,10 @@ func cmdServe(ctx context.Context, args []string) error {
 	defer svc.Store.Close()
 	defer svc.Close()
 
+	svc.OutputRoot = expandPath(firstNonEmpty(*outRoot, cfg.Server.OutputRoot, filepath.Join(cfg.DataDir, "output")))
+	if err := os.MkdirAll(svc.OutputRoot, 0o750); err != nil {
+		return fmt.Errorf("radice delle cartelle di output: %w", err)
+	}
 	addr := firstNonEmpty(*listen, cfg.Server.Listen, "127.0.0.1:8480")
 	certF, keyF := firstNonEmpty(*cert, cfg.Server.TLSCert), firstNonEmpty(*key, cfg.Server.TLSKey)
 	if (certF == "") != (keyF == "") {
@@ -127,6 +133,18 @@ func cmdServe(ctx context.Context, args []string) error {
 		_ = hs.Shutdown(sctx)
 	}
 	return nil
+}
+
+func expandPath(p string) string {
+	if strings.HasPrefix(p, "~/") {
+		if h, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(h, p[2:])
+		}
+	}
+	if a, err := filepath.Abs(p); err == nil {
+		return a
+	}
+	return p
 }
 
 func firstNonEmpty(v ...string) string {

@@ -30,6 +30,9 @@ type FetchOpts struct {
 	OA       bool     // via Unpaywall (solo versioni open access)
 	Retry    []string // stati da ritentare oltre ai documenti mai provati; "all"
 	DryRun   bool
+	// Dir: cartella di destinazione esplicita. Se vuota si usa la cartella di
+	// output del job (se impostata), altrimenti Engine.FilesDir.
+	Dir string
 }
 
 type FetchResult struct {
@@ -38,6 +41,7 @@ type FetchResult struct {
 	NoDOI                                          int
 	Pending                                        int            // solo dry-run
 	Prefixes                                       map[string]int // solo dry-run: prefisso DOI -> n
+	Dir                                            string         // cartella di destinazione usata
 }
 
 // elsevierDOI: i DOI Elsevier (ScienceDirect) iniziano con 10.1016.
@@ -99,12 +103,12 @@ func validBody(f string, b []byte) bool {
 }
 
 // savePath scrive atomicamente il file e ne calcola l'hash.
-func (e *Engine) savePath(year int, doi, f string, data []byte) (path, sum string, err error) {
+func (e *Engine) savePath(base string, year int, doi, f string, data []byte) (path, sum string, err error) {
 	sub := "nd"
 	if year > 0 {
 		sub = strconv.Itoa(year)
 	}
-	dir := filepath.Join(e.FilesDir, sub)
+	dir := filepath.Join(base, sub)
 	if err = os.MkdirAll(dir, 0o750); err != nil {
 		return
 	}
@@ -135,12 +139,16 @@ func (e *Engine) savePath(year int, doi, f string, data []byte) (path, sum strin
 // Gli errori fatali (quota, annullamento) sono restituiti come err; gli
 // esiti per documento finiscono nel record.
 func (e *Engine) fetchFormat(ctx context.Context, t store.FetchTarget, f string, o FetchOpts) (store.FileRec, error) {
+	base := o.Dir
+	if base == "" {
+		base = e.FilesDir
+	}
 	rec := store.FileRec{EID: t.EID, Fmt: f}
 	denied := false
 	var notes []string
 
 	finish := func(data []byte, source, detail string) (store.FileRec, error) {
-		p, sum, err := e.savePath(t.Year, t.DOI, f, data)
+		p, sum, err := e.savePath(base, t.Year, t.DOI, f, data)
 		if err != nil {
 			return rec, err
 		}
@@ -242,8 +250,21 @@ func (e *Engine) Fetch(ctx context.Context, o FetchOpts) (FetchResult, error) {
 	if o.Workers <= 0 {
 		o.Workers = 3
 	}
-	if e.FilesDir == "" {
+	if o.Dir == "" && o.JobID > 0 {
+		j, err := e.Store.GetJob(o.JobID)
+		if err != nil {
+			return res, err
+		}
+		if j != nil && j.OutputDir != "" {
+			o.Dir = j.OutputDir
+		}
+	}
+	if o.Dir == "" && e.FilesDir == "" {
 		return res, errors.New("directory dei file non impostata")
+	}
+	res.Dir = o.Dir
+	if res.Dir == "" {
+		res.Dir = e.FilesDir
 	}
 
 	type job struct {
@@ -272,7 +293,7 @@ func (e *Engine) Fetch(ctx context.Context, o FetchOpts) (FetchResult, error) {
 	if o.DryRun {
 		return res, nil
 	}
-	e.logf("da scaricare: %d file (%d documenti senza DOI esclusi)", len(jobs), res.NoDOI)
+	e.logf("da scaricare: %d file in %s (%d documenti senza DOI esclusi)", len(jobs), res.Dir, res.NoDOI)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

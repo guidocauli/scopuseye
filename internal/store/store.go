@@ -132,6 +132,7 @@ func migrate(db *sql.DB) error {
 	for _, c := range []struct{ name, ddl string }{
 		{"lease_owner", `ALTER TABLE jobs ADD COLUMN lease_owner TEXT NOT NULL DEFAULT ''`},
 		{"lease_until", `ALTER TABLE jobs ADD COLUMN lease_until INTEGER NOT NULL DEFAULT 0`},
+		{"output_dir", `ALTER TABLE jobs ADD COLUMN output_dir TEXT NOT NULL DEFAULT ''`},
 	} {
 		if !have[c.name] {
 			if _, err := db.Exec(c.ddl); err != nil {

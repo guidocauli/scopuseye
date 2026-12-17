@@ -28,17 +28,18 @@ Ricerca e stima
   estimate <query>      stima chiamate e settimane di quota per estrarre tutto
 
 Estrazioni massive (riprendibili)
-  job new <query>       crea un job (--name, --view, --split year --years A-B, --run, --wait)
+  job new <query>       crea un job (--name, --view, --split year --years A-B, --out DIR, --run, --wait)
   job list              elenca i job
   job status <id>       dettaglio e partizioni
   job run <id>          esegue/riprende (--wait attende il reset della quota)
+  job dir <id> [DIR]    cartella di output del job: full text in DIR/<anno>/, export in DIR (senza DIR: predefinita)
   job rm <id>           elimina il job (i documenti restano)
   fetch                 scarica full text PDF/XML (--job, --pdf, --xml, --source elsevier,oa, --retry, --dry-run, --limit, --wait)
   enrich                scarica abstract e riferimenti (--job, --min-cited, --years, --limit, --workers, --wait)
 
 Dati
   show <eid|doi>        dettaglio documento (--json, --local)
-  export                --job N, -f jsonl|csv|bibtex|ris, -o file, --refs
+  export                --job N, -f jsonl|csv|bibtex|ris, -o file|-, --refs (con --job e senza -o: nella cartella del job)
   stats                 conteggi (--job N)
   quota                 stato quote (--refresh, --forget)
 

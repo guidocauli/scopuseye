@@ -29,7 +29,7 @@ type jobsTab struct {
 	busy     atomic.Bool
 	dbusy    atomic.Bool
 
-	bRun, bEnrich, bFetch, bDel *widget.Button
+	bRun, bEnrich, bFetch, bDel, bDir *widget.Button
 }
 
 func newJobsTab(a *App) *jobsTab { return &jobsTab{a: a, sel: -1} }
@@ -136,9 +136,10 @@ func (t *jobsTab) content() fyne.CanvasObject {
 	t.bEnrich = widget.NewButton("Arricchisci…", func() { t.a.enrichDialog(t.selectedJob()) })
 	t.bFetch = widget.NewButton("Full text…", func() { t.a.fetchDialog(t.selectedJob()) })
 	t.bDel = widget.NewButton("Elimina…", t.del)
+	t.bDir = widget.NewButton("Cartella di output…", t.setDir)
 	bRef := widget.NewButton("Aggiorna", func() { t.refresh() })
 	t.updateButtons()
-	bar := container.NewHScroll(container.NewHBox(bNew, t.bRun, t.bEnrich, t.bFetch, t.bDel, bRef))
+	bar := container.NewHScroll(container.NewHBox(bNew, t.bRun, t.bEnrich, t.bFetch, t.bDir, t.bDel, bRef))
 
 	lower := container.NewBorder(t.detail, nil, nil, nil, t.parts)
 	return container.NewBorder(bar, nil, nil, nil, container.NewVSplit(t.table, lower))
@@ -173,7 +174,7 @@ func (t *jobsTab) selectedJob() *store.Job {
 
 func (t *jobsTab) updateButtons() {
 	has := t.selectedJob() != nil
-	for _, b := range []*widget.Button{t.bRun, t.bEnrich, t.bFetch, t.bDel} {
+	for _, b := range []*widget.Button{t.bRun, t.bEnrich, t.bFetch, t.bDel, t.bDir} {
 		if b == nil {
 			continue
 		}
@@ -236,6 +237,11 @@ func (t *jobsTab) loadDetail() {
 			var b strings.Builder
 			fmt.Fprintf(&b, "Job %d — %s. Query: %s\nVista %s, divisione %s. Documenti %d, arricchiti %d, non disponibili %d, riferimenti %d.",
 				j.ID, statusIT(j.Status), j.Query, j.View, j.Split, d.Stats.Docs, d.Stats.Enriched, d.Stats.Unavailable, d.Stats.Refs)
+			if j.OutputDir != "" {
+				fmt.Fprintf(&b, "\nCartella di output: %s", j.OutputDir)
+			} else {
+				fmt.Fprintf(&b, "\nCartella di output: predefinita (%s)", t.a.defaultOutputHint())
+			}
 			if j.Error != "" {
 				fmt.Fprintf(&b, "\nErrore: %s", j.Error)
 			}
@@ -245,6 +251,40 @@ func (t *jobsTab) loadDetail() {
 			t.detail.SetText(b.String())
 			t.parts.Refresh()
 		}
+	})
+}
+
+// setDir cambia la cartella di output del job selezionato.
+func (t *jobsTab) setDir() {
+	j := t.selectedJob()
+	if j == nil {
+		return
+	}
+	id := j.ID
+	label := "Cartella in cui salvare full text ed export del job (vuota = predefinita).\nI file già scaricati restano dove sono."
+	if t.a.Op.Remote != "" {
+		label += "\nCon un server remoto la cartella è relativa alla radice dei dati del server."
+	}
+	t.a.askText(fmt.Sprintf("Cartella di output del job %d", id), label, j.OutputDir, "Imposta", func(v string) {
+		v = strings.TrimSpace(v)
+		if t.a.Op.Remote == "" {
+			v = expandHome(v)
+		}
+		t.a.bg(func() func() {
+			d, err := t.a.B.SetJobOutputDir(context.Background(), id, v)
+			return func() {
+				if err != nil {
+					t.a.showError(err)
+					return
+				}
+				if d == "" {
+					t.a.setStatus(fmt.Sprintf("Job %d: cartella di output predefinita", id))
+				} else {
+					t.a.setStatus(fmt.Sprintf("Job %d: cartella di output %s", id, d))
+				}
+				t.refresh()
+			}
+		})
 	})
 }
 
@@ -305,6 +345,8 @@ func (a *App) newJobDialog(query string) {
 	view := widget.NewSelect([]string{"COMPLETE", "STANDARD"}, nil)
 	view.SetSelected("COMPLETE")
 	byYear := widget.NewCheck("Dividi per anno (parti più piccole, riprese più rapide)", nil)
+	outDir := widget.NewEntry()
+	outDir.SetPlaceHolder("vuota = predefinita (" + a.defaultOutputHint() + ")")
 	from, to := widget.NewEntry(), widget.NewEntry()
 	from.SetPlaceHolder("es. 2015")
 	to.SetPlaceHolder("es. 2024")
@@ -318,9 +360,11 @@ func (a *App) newJobDialog(query string) {
 		widget.NewFormItem("", byYear),
 		widget.NewFormItem("Dall'anno", from),
 		widget.NewFormItem("All'anno", to),
+		widget.NewFormItem("Cartella di output", outDir),
 	)
 	build := func() (service.NewJobReq, error) {
-		r := service.NewJobReq{Name: strings.TrimSpace(name.Text), Query: strings.TrimSpace(q.Text), View: view.Selected, Split: "none"}
+		r := service.NewJobReq{Name: strings.TrimSpace(name.Text), Query: strings.TrimSpace(q.Text), View: view.Selected, Split: "none",
+			OutputDir: expandHome(strings.TrimSpace(outDir.Text))}
 		if byYear.Checked {
 			r.Split = "year"
 		}

@@ -629,3 +629,49 @@ func TestFilteredJobDeletedResetsFilter(t *testing.T) {
 		t.Fatalf("filtro non azzerato: %+v sel=%q", r.a.docs.q, r.a.docs.jobSel.Selected)
 	}
 }
+
+func TestJobOutputDirGUI(t *testing.T) {
+	r := newRig(t, 4)
+	out := filepath.Join(r.dir, "uscita")
+	r.tap(r.a.W, "Nuovo job…")
+	m := r.lastModal()
+	var q, dir *widget.Entry
+	for _, e := range r.entries(m.W) {
+		switch {
+		case e.MultiLine:
+			q = e
+		case strings.HasPrefix(e.PlaceHolder, "vuota = predefinita"):
+			dir = e
+		}
+	}
+	if q == nil || dir == nil {
+		t.Fatal("campi del dialogo non trovati")
+	}
+	q.SetText("TITLE(x)")
+	dir.SetText("relativa") // in locale va rifiutata
+	r.tap(m.W, "Crea")
+	if !strings.Contains(r.lastModal().W.Title(), "Errore") {
+		t.Fatal("cartella relativa accettata")
+	}
+	r.press(r.lastModal().W, fyne.KeyReturn)
+	dir.SetText(out)
+	r.tap(m.W, "Crea")
+	r.a.jobs.refresh()
+	if len(r.a.jobs.jobs) != 1 || r.a.jobs.jobs[0].OutputDir != out {
+		t.Fatalf("job: %+v", r.a.jobs.jobs)
+	}
+	r.a.jobs.table.Select(widget.TableCellID{Row: 0, Col: 0})
+	if !strings.Contains(r.a.jobs.detail.Text, out) {
+		t.Fatalf("cartella non mostrata nel dettaglio: %q", r.a.jobs.detail.Text)
+	}
+	// cambio dalla scheda Job
+	out2 := filepath.Join(r.dir, "uscita2")
+	r.tap(r.a.W, "Cartella di output…")
+	dm := r.lastModal()
+	r.entries(dm.W)[0].SetText(out2)
+	r.tap(dm.W, "Imposta")
+	r.a.jobs.refresh()
+	if r.a.jobs.jobs[0].OutputDir != out2 {
+		t.Fatalf("cambio cartella: %q", r.a.jobs.jobs[0].OutputDir)
+	}
+}

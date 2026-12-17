@@ -16,6 +16,7 @@ import (
 	"github.com/guidocauli/scopuseye/internal/engine"
 	"github.com/guidocauli/scopuseye/internal/export"
 	"github.com/guidocauli/scopuseye/internal/model"
+	"github.com/guidocauli/scopuseye/internal/service"
 	"github.com/guidocauli/scopuseye/internal/store"
 )
 
@@ -107,6 +108,11 @@ func cmdJob(ctx context.Context, args []string) error {
 		if j.Error != "" {
 			fmt.Println("nota:  ", j.Error)
 		}
+		if j.OutputDir != "" {
+			fmt.Println("output:", j.OutputDir)
+		} else {
+			fmt.Println("output:", a.cfg.FilesDir(), "(predefinita)")
+		}
 		st, _ := a.st.Stats(j.ID)
 		fmt.Printf("documenti: %d (arricchiti %d, non disponibili %d)\n", st.Docs, st.Enriched, st.Unavailable)
 		parts, _ := a.st.Parts(j.ID)
@@ -137,6 +143,37 @@ func cmdJob(ctx context.Context, args []string) error {
 		}
 		defer a.close()
 		return a.engine(*wait).RunJob(ctx, id)
+	case "dir":
+		fs, prof := newFlags("job dir")
+		pos, err := parse(fs, rest)
+		if err != nil || len(pos) < 1 || len(pos) > 2 {
+			return errors.New("job dir <id> [cartella]  (senza cartella: torna alla predefinita)")
+		}
+		id, err := jobID(pos[0])
+		if err != nil {
+			return err
+		}
+		a, err := openApp(*prof, false)
+		if err != nil {
+			return err
+		}
+		defer a.close()
+		dir := ""
+		if len(pos) == 2 {
+			if dir, err = absDir(pos[1]); err != nil {
+				return err
+			}
+		}
+		d, err := setOutputDir(ctx, a, id, dir)
+		if err != nil {
+			return err
+		}
+		if d == "" {
+			fmt.Printf("job %d: cartella di output predefinita (%s)\n", id, a.cfg.FilesDir())
+		} else {
+			fmt.Printf("job %d: cartella di output %s (i file già scaricati restano dove sono)\n", id, d)
+		}
+		return nil
 	case "rm":
 		fs, prof := newFlags("job rm")
 		pos, err := parse(fs, rest)
@@ -161,6 +198,23 @@ func cmdJob(ctx context.Context, args []string) error {
 	return fmt.Errorf("job: sottocomando %q sconosciuto", sub)
 }
 
+// absDir rende assoluta una cartella data da riga di comando (~ ammesso).
+func absDir(d string) (string, error) {
+	if strings.HasPrefix(d, "~/") {
+		if h, err := os.UserHomeDir(); err == nil {
+			d = filepath.Join(h, d[2:])
+		}
+	}
+	return filepath.Abs(d)
+}
+
+// setOutputDir applica la stessa validazione del servizio (crea la cartella).
+func setOutputDir(ctx context.Context, a *app, id int64, dir string) (string, error) {
+	svc := service.New(a.st, nil, nil, a.cfg.FilesDir())
+	defer svc.Close()
+	return svc.SetJobOutputDir(ctx, id, dir)
+}
+
 func jobNew(ctx context.Context, args []string) error {
 	fs, prof := newFlags("job new")
 	name := fs.String("name", "", "nome del job")
@@ -169,6 +223,7 @@ func jobNew(ctx context.Context, args []string) error {
 	years := fs.String("years", "", "intervallo anni per --split year (es. 2015-2024)")
 	run := fs.Bool("run", false, "esegue subito")
 	wait := fs.Bool("wait", false, "con --run: attende il reset della quota")
+	out := fs.String("out", "", "cartella di output del job (full text ed export); default <data_dir>/files")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -185,11 +240,25 @@ func jobNew(ctx context.Context, args []string) error {
 		return err
 	}
 	defer a.close()
+	outDir := ""
+	if *out != "" {
+		if outDir, err = absDir(*out); err != nil {
+			return err
+		}
+	}
 	id, err := engine.NewJob(a.st, *name, pos[0], *view, *split, from, to)
 	if err != nil {
 		return err
 	}
-	fmt.Println("creato job", id)
+	if outDir != "" {
+		if outDir, err = setOutputDir(ctx, a, id, outDir); err != nil {
+			_ = a.st.DeleteJob(id)
+			return err
+		}
+		fmt.Println("creato job", id, "- output in", outDir)
+	} else {
+		fmt.Println("creato job", id)
+	}
 	if *run {
 		return a.engine(*wait).RunJob(ctx, id)
 	}
@@ -342,7 +411,7 @@ func cmdExport(args []string) error {
 	fs, prof := newFlags("export")
 	job := fs.Int64("job", 0, "limita a un job (0 = tutto il database)")
 	format := fs.String("f", "jsonl", strings.Join(export.Formats, "|"))
-	out := fs.String("o", "", "file di output (default stdout)")
+	out := fs.String("o", "", "file di output; \"-\" = stdout (default: stdout, o la cartella di output del job con --job)")
 	refs := fs.Bool("refs", false, "includi i riferimenti (jsonl)")
 	if _, err := parse(fs, args); err != nil {
 		return err
@@ -355,6 +424,15 @@ func cmdExport(args []string) error {
 	// formato verificato prima di toccare il file di destinazione
 	if _, err := export.New(*format, io.Discard); err != nil {
 		return err
+	}
+	if *out == "" && *job > 0 {
+		if j, _ := a.st.GetJob(*job); j != nil && j.OutputDir != "" {
+			ext := map[string]string{"jsonl": "jsonl", "json": "jsonl", "csv": "csv", "bibtex": "bib", "bib": "bib", "ris": "ris"}[strings.ToLower(*format)]
+			*out = filepath.Join(j.OutputDir, fmt.Sprintf("job-%d.%s", j.ID, ext))
+		}
+	}
+	if *out == "-" {
+		*out = ""
 	}
 	var dst io.Writer = os.Stdout
 	var tmp *os.File
@@ -389,7 +467,11 @@ func cmdExport(args []string) error {
 		}
 	}
 	if err == nil {
-		logf("esportati %d documenti (%s)", n, time.Now().Format("15:04:05"))
+		where := "stdout"
+		if *out != "" {
+			where = *out
+		}
+		logf("esportati %d documenti in %s (%s)", n, where, time.Now().Format("15:04:05"))
 	}
 	return err
 }
@@ -406,7 +488,7 @@ func cmdFetch(ctx context.Context, args []string) error {
 	source := fs.String("source", "elsevier,oa", "fonti: elsevier (abbonamento), oa (Unpaywall, solo open access)")
 	retry := fs.String("retry", "error", "stati da ritentare: error,no_entitlement,not_oa,not_available oppure all")
 	dry := fs.Bool("dry-run", false, "mostra cosa verrebbe scaricato senza scaricare")
-	dir := fs.String("dir", "", "directory di destinazione (default: <data_dir>/files)")
+	dir := fs.String("dir", "", "cartella di destinazione (default: quella del job con --job, altrimenti <data_dir>/files)")
 	wait := fs.Bool("wait", false, "a quota esaurita attende il reset")
 	if _, err := parse(fs, args); err != nil {
 		return err
@@ -449,14 +531,16 @@ func cmdFetch(ctx context.Context, args []string) error {
 	defer a.close()
 	e := a.engine(*wait)
 	if *dir != "" {
-		e.FilesDir = *dir
+		if o.Dir, err = absDir(*dir); err != nil {
+			return err
+		}
 	}
 	res, err := e.Fetch(ctx, o)
 	if *dry {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("da scaricare: %d file (senza DOI esclusi: %d)\n", res.Pending, res.NoDOI)
+		fmt.Printf("da scaricare: %d file in %s (senza DOI esclusi: %d)\n", res.Pending, res.Dir, res.NoDOI)
 		type kv struct {
 			k string
 			n int

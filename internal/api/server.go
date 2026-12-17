@@ -111,6 +111,9 @@ func (s *Server) routes() {
 
 	s.handle("GET", "/jobs", false, func(w http.ResponseWriter, r *http.Request) {
 		j, err := s.svc.Jobs(r.Context())
+		for i := range j {
+			j[i].OutputDir = s.relOut(j[i].OutputDir)
+		}
 		s.reply(w, r, 200, j, err)
 	})
 	s.handle("POST", "/jobs", false, func(w http.ResponseWriter, r *http.Request) {
@@ -132,7 +135,28 @@ func (s *Server) routes() {
 			return
 		}
 		d, err := s.svc.Job(r.Context(), id)
+		if err == nil {
+			d.Job.OutputDir = s.relOut(d.Job.OutputDir)
+		}
 		s.reply(w, r, 200, d, err)
+	})
+	s.handle("PUT", "/jobs/{id}/output_dir", false, func(w http.ResponseWriter, r *http.Request) {
+		id, ok := s.pathID(w, r)
+		if !ok {
+			return
+		}
+		var req struct {
+			OutputDir *string `json:"output_dir"`
+		}
+		if !s.decode(w, r, &req) {
+			return
+		}
+		if req.OutputDir == nil {
+			writeErr(w, 400, "invalid_request", "output_dir richiesto (stringa vuota = predefinita)")
+			return
+		}
+		d, err := s.svc.SetJobOutputDir(r.Context(), id, *req.OutputDir)
+		s.reply(w, r, 200, map[string]string{"output_dir": s.relOut(d)}, err)
 	})
 	s.handle("DELETE", "/jobs/{id}", false, func(w http.ResponseWriter, r *http.Request) {
 		id, ok := s.pathID(w, r)
@@ -203,6 +227,22 @@ func (s *Server) routes() {
 	s.handle("GET", "/files/{eid}/{fmt}", false, s.file)
 }
 
+// relOut mostra una cartella di output relativa alla radice del server: i
+// percorsi assoluti del server non escono dall'API.
+func (s *Server) relOut(d string) string {
+	if d == "" || s.svc.OutputRoot == "" {
+		if d != "" {
+			return filepath.Base(d)
+		}
+		return ""
+	}
+	root, _ := filepath.Abs(s.svc.OutputRoot)
+	if rel, err := filepath.Rel(root, d); err == nil && !strings.HasPrefix(rel, "..") {
+		return rel
+	}
+	return filepath.Base(d)
+}
+
 // ---- middleware ----
 
 type ctxKey int
@@ -269,7 +309,7 @@ func (s *Server) Handler() http.Handler {
 			h.Set("Access-Control-Allow-Origin", o)
 			h.Add("Vary", "Origin")
 			if r.Method == http.MethodOptions {
-				h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 				h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 				h.Set("Access-Control-Max-Age", "600")
 				w.WriteHeader(http.StatusNoContent)

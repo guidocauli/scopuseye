@@ -102,6 +102,7 @@ components:
         parts_done: { type: integer }
         fetched: { type: integer }
         total: { type: integer }
+        output_dir: { type: string, description: "cartella di output, relativa alla radice dei dati del server" }
     Estimate:
       type: object
       properties:
@@ -123,6 +124,7 @@ components:
         split: { type: string, enum: [none, year] }
         year_from: { type: integer }
         year_to: { type: integer }
+        output_dir: { type: string, description: "cartella di output (full text ed export), relativa alla radice dei dati del server" }
     TaskReq:
       type: object
       required: [kind]
@@ -233,6 +235,24 @@ paths:
     delete:
       summary: Elimina un job (i documenti restano)
       responses: { '204': { description: eliminato }, '409': { $ref: '#/components/responses/Error' } }
+  /jobs/{id}/output_dir:
+    parameters: [ { $ref: '#/components/parameters/JobId' } ]
+    put:
+      summary: Imposta la cartella di output del job (vuota = predefinita); i file già scaricati non vengono spostati
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [output_dir]
+              additionalProperties: false
+              properties:
+                output_dir: { type: string }
+      responses:
+        '200': { description: "cartella impostata", content: { application/json: { schema: { type: object, properties: { output_dir: { type: string } } } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
   /tasks:
     get:
       summary: Elenco task in background

@@ -544,6 +544,11 @@ func (a *App) exportDialog(j *store.Job) {
 	path := widget.NewEntry()
 	setDefault := func() {
 		ext := map[string]string{"jsonl": "jsonl", "csv": "csv", "bibtex": "bib", "ris": "ris"}[format.Selected]
+		// export di un job con cartella di output (in locale): lì dentro
+		if j != nil && j.OutputDir != "" && a.Op.Remote == "" {
+			path.SetText(filepath.Join(j.OutputDir, fmt.Sprintf("job-%d.%s", j.ID, ext)))
+			return
+		}
 		path.SetText(filepath.Join(homeDir(), "scopuseye-export."+ext))
 	}
 	format.OnChanged = func(string) { setDefault() }

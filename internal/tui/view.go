@@ -214,6 +214,11 @@ func (m *Model) jobDetailView() string {
 	b.WriteString(stTitle.Render(fmt.Sprintf("Job %d  %s", j.ID, j.Name)) + "  " + statusStyle(j.Status) + "\n")
 	b.WriteString(trunc("Query: "+j.Query, m.w) + "\n")
 	b.WriteString(fmt.Sprintf("Vista: %s  Divisione: %s  Creato: %s  Aggiornato: %s\n", j.View, j.Split, fmtTime(j.Created), fmtTime(j.Updated)))
+	if j.OutputDir != "" {
+		b.WriteString(trunc("Output: "+j.OutputDir, m.w) + "\n")
+	} else {
+		b.WriteString(stDim.Render("Output: cartella predefinita") + "\n")
+	}
 	if j.Error != "" {
 		b.WriteString(stErr.Render(trunc("Errore: "+j.Error, m.w)) + "\n")
 	}

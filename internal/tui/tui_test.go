@@ -152,6 +152,7 @@ func TestFullFlow(t *testing.T) {
 	r.key("enter") // → anno da
 	r.key("enter") // → anno a
 	r.key("enter") // → vista
+	r.key("enter") // → cartella di output
 	r.key("enter") // crea
 	if jobs, _ := r.svc.Jobs(context.Background()); len(jobs) != 1 || jobs[0].Name != "prova" || jobs[0].Split != "none" || jobs[0].View != "COMPLETE" {
 		t.Fatalf("job creato male: %+v", jobs)
@@ -229,7 +230,7 @@ func TestErrorDialogAndConfirm(t *testing.T) {
 	r := newRig(t, 3)
 	// query vuota nel form → errore dal servizio, finestra chiusa con Invio
 	r.key("n")
-	for i := 0; i < 5; i++ {
+	for i := 0; i < len(r.m.form); i++ {
 		r.key("enter")
 	}
 	if r.m.errDlg == "" {

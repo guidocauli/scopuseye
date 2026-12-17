@@ -14,7 +14,8 @@ type Job struct {
 	Query     string    `json:"query"`
 	View      string    `json:"view"`
 	Split     string    `json:"split"`
-	Status    string    `json:"status"` // pending | running | paused_quota | paused | done | error
+	OutputDir string    `json:"output_dir,omitempty"` // cartella del full text e degli export ("" = predefinita)
+	Status    string    `json:"status"`               // pending | running | paused_quota | paused | done | error
 	Error     string    `json:"error,omitempty"`
 	ResumeAt  time.Time `json:"resume_at,omitempty"`
 	Created   time.Time `json:"created"`
@@ -60,7 +61,7 @@ func (s *Store) CreateJob(name, query, view, split string, parts []PartSpec) (in
 	return id, tx.Commit()
 }
 
-const jobSel = `SELECT j.id,j.name,j.query,j.view,j.split,j.status,j.error,j.resume_at,j.created,j.updated,j.lease_until,
+const jobSel = `SELECT j.id,j.name,j.query,j.view,j.split,j.status,j.error,j.resume_at,j.created,j.updated,j.lease_until,j.output_dir,
  (SELECT COUNT(*) FROM job_parts WHERE job_id=j.id),
  (SELECT COUNT(*) FROM job_parts WHERE job_id=j.id AND done=1),
  (SELECT COALESCE(SUM(fetched),0) FROM job_parts WHERE job_id=j.id),
@@ -70,7 +71,7 @@ const jobSel = `SELECT j.id,j.name,j.query,j.view,j.split,j.status,j.error,j.res
 func scanJob(r scanner) (Job, error) {
 	var j Job
 	var resume, cr, up, lease int64
-	err := r.Scan(&j.ID, &j.Name, &j.Query, &j.View, &j.Split, &j.Status, &j.Error, &resume, &cr, &up, &lease,
+	err := r.Scan(&j.ID, &j.Name, &j.Query, &j.View, &j.Split, &j.Status, &j.Error, &resume, &cr, &up, &lease, &j.OutputDir,
 		&j.Parts, &j.PartsDone, &j.Fetched, &j.Total)
 	// "running" con il lease scaduto: il processo che lo eseguiva è terminato
 	if j.Status == "running" && lease < time.Now().Unix() {
@@ -170,6 +171,36 @@ func (s *Store) SetJobStatus(id int64, status, errMsg string, resumeAt time.Time
 	_, err := s.db.Exec(`UPDATE jobs SET status=?,error=?,resume_at=?,updated=? WHERE id=?`,
 		status, errMsg, r, time.Now().Unix(), id)
 	return err
+}
+
+// SetJobOutputDir imposta la cartella di output del job ("" = predefinita).
+func (s *Store) SetJobOutputDir(id int64, dir string) error {
+	res, err := s.db.Exec(`UPDATE jobs SET output_dir=?,updated=? WHERE id=?`, dir, time.Now().Unix(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// OutputDirs elenca le cartelle di output impostate nei job.
+func (s *Store) OutputDirs() ([]string, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT output_dir FROM jobs WHERE output_dir<>''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 // Parts restituisce le partizioni del job in ordine.

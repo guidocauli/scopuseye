@@ -181,6 +181,14 @@ func (c *Client) DeleteJob(ctx context.Context, id int64) error {
 	return c.json(ctx, "DELETE", "/jobs/"+strconv.FormatInt(id, 10), nil, nil, nil)
 }
 
+func (c *Client) SetJobOutputDir(ctx context.Context, id int64, dir string) (string, error) {
+	var out struct {
+		OutputDir string `json:"output_dir"`
+	}
+	err := c.json(ctx, "PUT", "/jobs/"+strconv.FormatInt(id, 10)+"/output_dir", nil, map[string]string{"output_dir": dir}, &out)
+	return out.OutputDir, err
+}
+
 func (c *Client) StartTask(ctx context.Context, r service.TaskReq) (*service.TaskInfo, error) {
 	var out service.TaskInfo
 	if err := c.json(ctx, "POST", "/tasks", nil, r, &out); err != nil {

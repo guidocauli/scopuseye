@@ -24,7 +24,8 @@ func (m *Model) jobTask(kind string, j *store.Job, what string) tea.Cmd {
 
 func (m *Model) openForm(query, name string) {
 	m.form = []input{newInput("Query Scopus", query), newInput("Nome", name), newInput("Dal anno (vuoto = tutti)", ""),
-		newInput("Al anno", ""), newInput("Vista (STANDARD|COMPLETE)", "COMPLETE")}
+		newInput("Al anno", ""), newInput("Vista (STANDARD|COMPLETE)", "COMPLETE"),
+		newInput("Cartella di output (vuota = predefinita)", "")}
 	m.formOn, m.formIdx = true, 0
 }
 
@@ -66,7 +67,8 @@ func (m *Model) submitForm() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	req := service.NewJobReq{Query: strings.TrimSpace(m.form[0].String()), Name: strings.TrimSpace(m.form[1].String()),
-		View: strings.TrimSpace(m.form[4].String()), Split: "none", YearFrom: yf, YearTo: yt}
+		View: strings.TrimSpace(m.form[4].String()), Split: "none", YearFrom: yf, YearTo: yt,
+		OutputDir: strings.TrimSpace(m.form[5].String())}
 	if yf > 0 && yt > 0 {
 		req.Split = "year"
 	}

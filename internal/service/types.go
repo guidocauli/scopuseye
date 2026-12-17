@@ -67,6 +67,8 @@ type NewJobReq struct {
 	Split    string `json:"split,omitempty"` // none | year
 	YearFrom int    `json:"year_from,omitempty"`
 	YearTo   int    `json:"year_to,omitempty"`
+	// OutputDir: cartella di output del job (full text ed export); vuota = predefinita.
+	OutputDir string `json:"output_dir,omitempty"`
 }
 
 type JobDetail struct {
@@ -146,6 +148,9 @@ type Backend interface {
 	Job(ctx context.Context, id int64) (*JobDetail, error)
 	NewJob(ctx context.Context, r NewJobReq) (int64, error)
 	DeleteJob(ctx context.Context, id int64) error
+	// SetJobOutputDir cambia la cartella di output ("" = predefinita); i file
+	// già scaricati restano dove sono.
+	SetJobOutputDir(ctx context.Context, id int64, dir string) (string, error)
 
 	StartTask(ctx context.Context, r TaskReq) (*TaskInfo, error)
 	Tasks(ctx context.Context) ([]TaskInfo, error)

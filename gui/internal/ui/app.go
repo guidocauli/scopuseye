@@ -179,3 +179,11 @@ const guide = `1. Scheda Cerca: scrivi una query Scopus (es. TITLE-ABS-KEY("mach
 4. Scheda Documenti: filtra, ordina, apri il dettaglio, esporta in JSONL, CSV, BibTeX o RIS.
 
 5. Scheda Stato: quote, archivio e task in esecuzione con il relativo log.`
+
+// defaultOutputHint descrive la cartella predefinita del full text.
+func (a *App) defaultOutputHint() string {
+	if a.Op.Cfg != nil {
+		return a.Op.Cfg.FilesDir()
+	}
+	return "sul server"
+}

@@ -4,7 +4,7 @@
 
 Client per le API Scopus ed Elsevier, pensato per **estrazioni bibliografiche massive e riprendibili**: ricerche con la sintassi di query di Scopus, abstract, riferimenti bibliografici e PDF/XML full text dove l'accesso lo consente. Un unico nucleo in Go, quattro interfacce: riga di comando, terminale (TUI), grafica (GUI) e API REST.
 
-> **Stato: 0.3.0-dev, nessuna release pubblicata.** I parser e i flussi sono verificati con un server Scopus simulato incluso nel repo (`internal/mockscopus`); non sono ancora stati provati sulle API reali di Elsevier. Vedi [Limiti noti](#limiti-noti).
+> **Stato: 0.4.0-dev, nessuna release pubblicata.** I parser e i flussi sono verificati con un server Scopus simulato incluso nel repo (`internal/mockscopus`); non sono ancora stati provati sulle API reali di Elsevier. Vedi [Limiti noti](#limiti-noti).
 
 ---
 
@@ -16,6 +16,7 @@ Client per le API Scopus ed Elsevier, pensato per **estrazioni bibliografiche ma
 - [Configurazione](#configurazione)
 - [Avvio rapido](#avvio-rapido)
 - [Interfacce](#interfacce)
+- [Cartella di output per job](#cartella-di-output-per-job)
 - [Full text (PDF/XML)](#full-text-pdfxml)
 - [Come funziona](#come-funziona)
 - [Sicurezza](#sicurezza)
@@ -114,6 +115,21 @@ scopuseye serve --listen 0.0.0.0:8480 --tls-cert c.pem --tls-key k.pem --allow-o
 
 I token hanno permessi `ro` (sola lettura) o `rw`; nel file restano solo gli hash SHA-256. Fuori da loopback il server richiede TLS, oppure `--allow-plain-http` se un reverse proxy fornisce TLS.
 
+## Cartella di output per job
+
+Ogni job può avere una sua cartella (o un albero di cartelle):
+
+```
+scopuseye job new 'TITLE-ABS-KEY(pangenome)' --name pan --out ~/progetti/pangenoma --run
+scopuseye job dir 1 /dati/elixir/pangenoma     # cambia la cartella (senza percorso: torna alla predefinita)
+```
+
+- `fetch --job N` salva il full text in `<cartella>/<anno>/<doi>.pdf` invece che in `<data_dir>/files`; `fetch --dir` resta disponibile come destinazione esplicita.
+- `export --job N` senza `-o` scrive `<cartella>/job-N.<estensione>`; `-o -` forza lo standard output.
+- I file già scaricati non vengono spostati quando si cambia cartella.
+- GUI: campo «Cartella di output» nel dialogo del nuovo job e pulsante «Cartella di output…» nella scheda Job. TUI: campo nel modulo del nuovo job.
+- Con il server API le cartelle sono relative a una radice (`serve --output-root`, o `output_root` nella sezione `[server]`, default `<data_dir>/output`): un client remoto non può far scrivere il server fuori da lì, e le risposte non mostrano percorsi assoluti del server.
+
 ## Full text (PDF/XML)
 
 Per ogni DOI:
@@ -195,7 +211,7 @@ scopuseye — Guido Cauli.
 
 A client for the Scopus and Elsevier APIs built for **massive, resumable bibliographic extraction**: searches in native Scopus query syntax, abstracts, reference lists and PDF/XML full text where your access allows it. One Go core, four interfaces: command line, terminal UI (TUI), graphical UI (GUI) and a REST API.
 
-> **Status: 0.3.0-dev, no release published.** Parsers and flows are verified against a simulated Scopus server shipped in this repo (`internal/mockscopus`); they have not yet been exercised against the real Elsevier APIs. See [Known limitations](#known-limitations).
+> **Status: 0.4.0-dev, no release published.** Parsers and flows are verified against a simulated Scopus server shipped in this repo (`internal/mockscopus`); they have not yet been exercised against the real Elsevier APIs. See [Known limitations](#known-limitations).
 
 ## Why
 
@@ -285,6 +301,21 @@ scopuseye serve --listen 0.0.0.0:8480 --tls-cert c.pem --tls-key k.pem --allow-o
 ```
 
 Tokens are `ro` (read-only) or `rw`; only SHA-256 hashes are stored. Off loopback the server requires TLS, or `--allow-plain-http` when a reverse proxy terminates TLS.
+
+## Per-job output folder
+
+Each job can have its own folder (or folder tree):
+
+```
+scopuseye job new 'TITLE-ABS-KEY(pangenome)' --name pan --out ~/projects/pangenome --run
+scopuseye job dir 1 /data/elixir/pangenome     # change it (no path: back to the default)
+```
+
+- `fetch --job N` stores full text at `<folder>/<year>/<doi>.pdf` instead of `<data_dir>/files`; `fetch --dir` is still available as an explicit destination.
+- `export --job N` without `-o` writes `<folder>/job-N.<extension>`; `-o -` forces standard output.
+- Files already downloaded are not moved when the folder changes.
+- GUI: an "output folder" field in the new-job dialog and a button in the Jobs tab. TUI: a field in the new-job form.
+- With the API server, folders are relative to a root (`serve --output-root`, or `output_root` in the `[server]` section, default `<data_dir>/output`): a remote client cannot make the server write outside it, and responses never show absolute server paths.
 
 ## Full text (PDF/XML)
 

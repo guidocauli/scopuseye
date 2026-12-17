@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +29,11 @@ type Service struct {
 	Client   *scopus.Client // nil = sola consultazione dei dati locali
 	OA       *oa.Client
 	FilesDir string
+	// OutputRoot, se impostata (modalità server), è l'unica radice ammessa per
+	// le cartelle di output dei job: i percorsi relativi vi vengono risolti e
+	// quelli fuori sono rifiutati, perché un client remoto non deve poter far
+	// scrivere il server in posizioni arbitrarie.
+	OutputRoot string
 
 	tasks *taskMgr
 }
@@ -179,12 +185,84 @@ func (s *Service) Job(_ context.Context, id int64) (*JobDetail, error) {
 }
 
 func (s *Service) NewJob(_ context.Context, r NewJobReq) (int64, error) {
+	dir, err := s.outputDir(r.OutputDir)
+	if err != nil {
+		return 0, err
+	}
 	id, err := engine.NewJob(s.Store, r.Name, r.Query, r.View, r.Split, r.YearFrom, r.YearTo)
 	var bad *engine.InvalidJobError
 	if errors.As(err, &bad) {
 		return 0, &InvalidError{Msg: bad.Msg}
 	}
-	return id, err
+	if err != nil {
+		return 0, err
+	}
+	if dir != "" {
+		if err := s.Store.SetJobOutputDir(id, dir); err != nil {
+			return 0, err
+		}
+	}
+	return id, nil
+}
+
+func (s *Service) SetJobOutputDir(_ context.Context, id int64, dir string) (string, error) {
+	d, err := s.outputDir(dir)
+	if err != nil {
+		return "", err
+	}
+	if err := s.Store.SetJobOutputDir(id, d); errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("%w: job %d", ErrNotFound, id)
+	} else if err != nil {
+		return "", err
+	}
+	return d, nil
+}
+
+// outputDir normalizza e verifica una cartella di output e la crea. Senza
+// OutputRoot (uso locale) serve un percorso assoluto (~ ammesso); con
+// OutputRoot i percorsi relativi vi vengono risolti e quelli fuori rifiutati.
+func (s *Service) outputDir(dir string) (string, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return "", nil
+	}
+	if strings.ContainsRune(dir, 0) {
+		return "", invalid("cartella di output non valida")
+	}
+	if strings.HasPrefix(dir, "~/") {
+		if h, err := os.UserHomeDir(); err == nil {
+			dir = filepath.Join(h, dir[2:])
+		}
+	}
+	if s.OutputRoot != "" {
+		root, err := filepath.Abs(s.OutputRoot)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(root, dir)
+		}
+		dir = filepath.Clean(dir)
+		// prima il controllo sul percorso, poi la creazione, poi i link simbolici
+		if rel, err := filepath.Rel(root, dir); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", invalid("la cartella di output deve stare sotto la radice dei dati del server")
+		}
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return "", invalid("cartella di output: %v", err)
+		}
+		if _, err := safeUnder(root, dir); err != nil {
+			return "", invalid("la cartella di output deve stare sotto la radice dei dati del server")
+		}
+		return dir, nil
+	}
+	if !filepath.IsAbs(dir) {
+		return "", invalid("la cartella di output deve essere un percorso assoluto")
+	}
+	dir = filepath.Clean(dir)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return "", invalid("cartella di output: %v", err)
+	}
+	return dir, nil
 }
 
 func (s *Service) DeleteJob(_ context.Context, id int64) error {
@@ -286,7 +364,7 @@ func (s *Service) File(_ context.Context, eid, format string) (io.ReadCloser, st
 		if r.Fmt != format || r.Status != store.FileOK {
 			continue
 		}
-		p, err := safeUnder(s.FilesDir, r.Path)
+		p, err := s.servable(r.Path)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, "", fmt.Errorf("%w: il file non è più su disco", ErrNotFound)
 		}
@@ -303,6 +381,33 @@ func (s *Service) File(_ context.Context, eid, format string) (io.ReadCloser, st
 		return f, filepath.Base(p), nil
 	}
 	return nil, "", fmt.Errorf("%w: nessun %s per %s", ErrNotFound, format, eid)
+}
+
+// servable verifica che p stia nella cartella predefinita dei file o in una
+// delle cartelle di output dei job (o sotto OutputRoot).
+func (s *Service) servable(p string) (string, error) {
+	roots := []string{s.FilesDir}
+	if s.OutputRoot != "" {
+		roots = append(roots, s.OutputRoot)
+	}
+	if ds, err := s.Store.OutputDirs(); err == nil {
+		roots = append(roots, ds...)
+	}
+	var last error = errors.New("percorso vuoto")
+	for _, r := range roots {
+		if r == "" {
+			continue
+		}
+		if _, err := os.Stat(r); err != nil {
+			continue
+		}
+		q, err := safeUnder(r, p)
+		if err == nil {
+			return q, nil
+		}
+		last = err
+	}
+	return "", last
 }
 
 // safeUnder verifica che p (dopo la risoluzione dei link) sia dentro base.
