@@ -51,7 +51,7 @@ func jobID(s string) (int64, error) {
 
 func cmdJob(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("job: sottocomando richiesto (new|list|status|run|rm)")
+		return errors.New("job: sottocomando richiesto (new|list|status|run|dir|formats|rm)")
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
@@ -113,6 +113,9 @@ func cmdJob(ctx context.Context, args []string) error {
 		} else {
 			fmt.Println("output:", a.cfg.FilesDir(), "(predefinita)")
 		}
+		if len(j.ExportFormats) > 0 {
+			fmt.Printf("export: %s, automatico in %s\n", strings.Join(j.ExportFormats, ", "), localSvc(a).JobExportDir(j))
+		}
 		st, _ := a.st.Stats(j.ID)
 		fmt.Printf("documenti: %d (arricchiti %d, non disponibili %d)\n", st.Docs, st.Enriched, st.Unavailable)
 		parts, _ := a.st.Parts(j.ID)
@@ -142,7 +145,7 @@ func cmdJob(ctx context.Context, args []string) error {
 			return err
 		}
 		defer a.close()
-		return a.engine(*wait).RunJob(ctx, id)
+		return autoExport(ctx, a, id, a.engine(*wait).RunJob(ctx, id))
 	case "dir":
 		fs, prof := newFlags("job dir")
 		pos, err := parse(fs, rest)
@@ -173,6 +176,38 @@ func cmdJob(ctx context.Context, args []string) error {
 		} else {
 			fmt.Printf("job %d: cartella di output %s (i file già scaricati restano dove sono)\n", id, d)
 		}
+		return nil
+	case "formats":
+		fs, prof := newFlags("job formats")
+		pos, err := parse(fs, rest)
+		if err != nil || len(pos) < 1 || len(pos) > 2 {
+			return fmt.Errorf("job formats <id> [formati]  (es. csv,bibtex,ris; senza formati: nessuna esportazione automatica)\nformati: %s", strings.Join(export.Formats, ", "))
+		}
+		id, err := jobID(pos[0])
+		if err != nil {
+			return err
+		}
+		a, err := openApp(*prof, false)
+		if err != nil {
+			return err
+		}
+		defer a.close()
+		var list []string
+		if len(pos) == 2 {
+			list = []string{pos[1]}
+		}
+		svc := localSvc(a)
+		defer svc.Close()
+		f, err := svc.SetJobExportFormats(ctx, id, list)
+		if err != nil {
+			return err
+		}
+		if len(f) == 0 {
+			fmt.Printf("job %d: nessuna esportazione automatica\n", id)
+			return nil
+		}
+		j, _ := a.st.GetJob(id)
+		fmt.Printf("job %d: esportazione automatica in %s (%s) a ogni aggiornamento\n", id, svc.JobExportDir(j), strings.Join(f, ", "))
 		return nil
 	case "rm":
 		fs, prof := newFlags("job rm")
@@ -208,6 +243,22 @@ func absDir(d string) (string, error) {
 	return filepath.Abs(d)
 }
 
+// localSvc: servizio locale sugli stessi dati (per le operazioni condivise
+// con GUI e API: cartelle, formati, esportazioni dei job).
+func localSvc(a *app) *service.Service { return service.New(a.st, nil, nil, a.cfg.FilesDir()) }
+
+// autoExport aggiorna le esportazioni automatiche dopo un'operazione riuscita
+// (o sospesa per quota) su un job (0 = tutti i job con formati impostati).
+func autoExport(ctx context.Context, a *app, jobID int64, err error) error {
+	var p *engine.ErrPaused
+	if err == nil || errors.As(err, &p) {
+		svc := localSvc(a)
+		svc.AutoExport(context.WithoutCancel(ctx), jobID, logf)
+		svc.Close()
+	}
+	return err
+}
+
 // setOutputDir applica la stessa validazione del servizio (crea la cartella).
 func setOutputDir(ctx context.Context, a *app, id int64, dir string) (string, error) {
 	svc := service.New(a.st, nil, nil, a.cfg.FilesDir())
@@ -224,6 +275,7 @@ func jobNew(ctx context.Context, args []string) error {
 	run := fs.Bool("run", false, "esegue subito")
 	wait := fs.Bool("wait", false, "con --run: attende il reset della quota")
 	out := fs.String("out", "", "cartella di output del job (full text ed export); default <data_dir>/files")
+	formats := fs.String("formats", "", "formati da scrivere nella cartella del job a ogni aggiornamento (es. csv,bibtex,ris)")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -246,6 +298,10 @@ func jobNew(ctx context.Context, args []string) error {
 			return err
 		}
 	}
+	fmts, err := service.NormFormats([]string{*formats})
+	if err != nil {
+		return err
+	}
 	id, err := engine.NewJob(a.st, *name, pos[0], *view, *split, from, to)
 	if err != nil {
 		return err
@@ -259,8 +315,14 @@ func jobNew(ctx context.Context, args []string) error {
 	} else {
 		fmt.Println("creato job", id)
 	}
+	if len(fmts) > 0 {
+		if err := a.st.SetJobExportFormats(id, fmts); err != nil {
+			return err
+		}
+		fmt.Println("esportazione automatica:", strings.Join(fmts, ", "))
+	}
 	if *run {
-		return a.engine(*wait).RunJob(ctx, id)
+		return autoExport(ctx, a, id, a.engine(*wait).RunJob(ctx, id))
 	}
 	return nil
 }
@@ -288,7 +350,7 @@ func cmdEnrich(ctx context.Context, args []string) error {
 	res, err := a.engine(*wait).Enrich(ctx, engine.EnrichOpts{JobID: *job, MinCited: *minCited,
 		YearFrom: from, YearTo: to, Limit: *limit, Workers: *workers})
 	fmt.Printf("arricchiti: %d, non disponibili: %d, errori: %d, rimasti: %d\n", res.OK, res.Unavailable, res.Failed, res.Remaining)
-	return err
+	return autoExport(ctx, a, *job, err)
 }
 
 func cmdStats(args []string) error {
@@ -410,7 +472,7 @@ func cmdShow(ctx context.Context, args []string) error {
 func cmdExport(args []string) error {
 	fs, prof := newFlags("export")
 	job := fs.Int64("job", 0, "limita a un job (0 = tutto il database)")
-	format := fs.String("f", "jsonl", strings.Join(export.Formats, "|"))
+	format := fs.String("f", "jsonl", "formato, o più formati separati da virgola: "+strings.Join(export.Formats, "|"))
 	out := fs.String("o", "", "file di output; \"-\" = stdout (default: stdout, o la cartella di output del job con --job)")
 	refs := fs.Bool("refs", false, "includi i riferimenti (jsonl)")
 	if _, err := parse(fs, args); err != nil {
@@ -421,14 +483,21 @@ func cmdExport(args []string) error {
 		return err
 	}
 	defer a.close()
-	// formato verificato prima di toccare il file di destinazione
-	if _, err := export.New(*format, io.Discard); err != nil {
+	// formati verificati prima di toccare i file di destinazione
+	fmts, err := service.NormFormats([]string{*format})
+	if err != nil {
 		return err
 	}
+	if len(fmts) == 0 {
+		return errors.New("export: indica almeno un formato con -f")
+	}
+	if len(fmts) > 1 { // più formati: un file per formato in una cartella
+		return exportMany(a, *job, fmts, *out, *refs)
+	}
+	*format = fmts[0]
 	if *out == "" && *job > 0 {
 		if j, _ := a.st.GetJob(*job); j != nil && j.OutputDir != "" {
-			ext := map[string]string{"jsonl": "jsonl", "json": "jsonl", "csv": "csv", "bibtex": "bib", "bib": "bib", "ris": "ris"}[strings.ToLower(*format)]
-			*out = filepath.Join(j.OutputDir, fmt.Sprintf("job-%d.%s", j.ID, ext))
+			*out = filepath.Join(j.OutputDir, fmt.Sprintf("job-%d.%s", j.ID, export.Ext(*format)))
 		}
 	}
 	if *out == "-" {
@@ -474,6 +543,63 @@ func cmdExport(args []string) error {
 		logf("esportati %d documenti in %s (%s)", n, where, time.Now().Format("15:04:05"))
 	}
 	return err
+}
+
+// exportMany scrive un file per formato: nella cartella -o, oppure in quella
+// del job (--job), oppure in quella corrente.
+func exportMany(a *app, job int64, fmts []string, out string, refs bool) error {
+	if out == "-" {
+		return errors.New("con più formati -o deve essere una cartella")
+	}
+	svc := localSvc(a)
+	defer svc.Close()
+	dir := out
+	base := "scopuseye-export"
+	if job > 0 {
+		j, err := a.st.GetJob(job)
+		if err != nil {
+			return err
+		}
+		if j == nil {
+			return fmt.Errorf("job %d inesistente", job)
+		}
+		if dir == "" {
+			dir = svc.JobExportDir(j)
+		}
+		base = fmt.Sprintf("job-%d", job)
+	}
+	if dir == "" {
+		dir = "."
+	}
+	if st, err := os.Stat(dir); err == nil && !st.IsDir() {
+		return fmt.Errorf("%s non è una cartella", dir)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for _, f := range fmts {
+		p := filepath.Join(dir, base+"."+export.Ext(f))
+		tmp, err := os.CreateTemp(dir, ".scopuseye-export-*")
+		if err != nil {
+			return err
+		}
+		werr := svc.Export(context.Background(), tmp, f, job, refs || f != "csv" && f != "tsv")
+		cerr := tmp.Close()
+		if werr == nil {
+			werr = cerr
+		}
+		if werr == nil {
+			if werr = os.Chmod(tmp.Name(), 0o644); werr == nil {
+				werr = os.Rename(tmp.Name(), p)
+			}
+		}
+		os.Remove(tmp.Name())
+		if werr != nil {
+			return fmt.Errorf("%s: %w", f, werr)
+		}
+		logf("scritto %s", p)
+	}
+	return nil
 }
 
 func cmdFetch(ctx context.Context, args []string) error {
@@ -564,5 +690,5 @@ func cmdFetch(ctx context.Context, args []string) error {
 	}
 	fmt.Printf("ok: %d, non autorizzati: %d, non open access: %d, non disponibili: %d, errori: %d, rimasti: %d\n",
 		res.OK, res.NoEntitlement, res.NotOA, res.NotAvailable, res.Errors, res.Remaining)
-	return err
+	return autoExport(ctx, a, *job, err)
 }

@@ -14,7 +14,72 @@ import (
 	"github.com/guidocauli/scopuseye/internal/model"
 )
 
-var Formats = []string{"jsonl", "csv", "bibtex", "ris"}
+// Formats sono i formati di esportazione (nomi canonici).
+var Formats = []string{"jsonl", "json", "csv", "tsv", "xlsx", "bibtex", "ris", "csljson"}
+
+var aliases = map[string]string{"bib": "bibtex", "csl": "csljson", "csl-json": "csljson", "excel": "xlsx", "ndjson": "jsonl"}
+
+// Canonical restituisce il nome canonico di un formato ("" se sconosciuto).
+func Canonical(f string) string {
+	f = strings.ToLower(strings.TrimSpace(f))
+	if a, ok := aliases[f]; ok {
+		f = a
+	}
+	for _, x := range Formats {
+		if x == f {
+			return f
+		}
+	}
+	return ""
+}
+
+// Ext è l'estensione dei file del formato.
+func Ext(f string) string {
+	switch Canonical(f) {
+	case "bibtex":
+		return "bib"
+	case "csljson":
+		return "csl.json"
+	case "":
+		return ""
+	}
+	return Canonical(f)
+}
+
+// ContentType è il tipo MIME del formato.
+func ContentType(f string) string {
+	switch Canonical(f) {
+	case "jsonl":
+		return "application/x-ndjson"
+	case "json", "csljson":
+		return "application/json"
+	case "csv":
+		return "text/csv; charset=utf-8"
+	case "tsv":
+		return "text/tab-separated-values; charset=utf-8"
+	case "xlsx":
+		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	case "bibtex":
+		return "application/x-bibtex; charset=utf-8"
+	case "ris":
+		return "application/x-research-info-systems; charset=utf-8"
+	}
+	return "application/octet-stream"
+}
+
+// Describe descrive in breve un formato (per le interfacce).
+func Describe(f string) string {
+	return map[string]string{
+		"jsonl":   "JSON Lines: un documento per riga, completo (anche abstract e riferimenti)",
+		"json":    "JSON: un unico array di documenti",
+		"csv":     "CSV per fogli di calcolo e R/pandas",
+		"tsv":     "come CSV ma separato da tabulazioni",
+		"xlsx":    "Excel, con un foglio per i riferimenti",
+		"bibtex":  "BibTeX per LaTeX",
+		"ris":     "RIS per Zotero, Mendeley, EndNote",
+		"csljson": "CSL-JSON per Zotero, pandoc, citeproc",
+	}[Canonical(f)]
+}
 
 // Writer scrive documenti uno alla volta in streaming.
 type Writer interface {
@@ -22,16 +87,27 @@ type Writer interface {
 	Close() error
 }
 
+var csvHeader = []string{"eid", "doi", "title", "creator", "source", "issn", "cover_date", "year",
+	"cited_by", "subtype", "open_access", "keywords", "authors", "affiliations", "abstract", "n_references", "enriched"}
+
 func New(format string, w io.Writer) (Writer, error) {
-	switch strings.ToLower(format) {
-	case "jsonl", "json":
+	switch Canonical(format) {
+	case "jsonl":
 		return &jsonlW{enc: json.NewEncoder(w)}, nil
-	case "csv":
+	case "json":
+		return &arrayW{w: w, conv: func(d model.Document) any { return d }}, nil
+	case "csljson":
+		return &arrayW{w: w, conv: func(d model.Document) any { return cslItem(d) }}, nil
+	case "csv", "tsv":
 		cw := csv.NewWriter(w)
-		err := cw.Write([]string{"eid", "doi", "title", "creator", "source", "issn", "cover_date", "year",
-			"cited_by", "subtype", "open_access", "keywords", "authors", "affiliations", "abstract", "n_references", "enriched"})
+		if Canonical(format) == "tsv" {
+			cw.Comma = '\t'
+		}
+		err := cw.Write(csvHeader)
 		return &csvW{w: cw}, err
-	case "bibtex", "bib":
+	case "xlsx":
+		return newXLSX(w)
+	case "bibtex":
 		return &bibW{w: w, used: map[string]int{}}, nil
 	case "ris":
 		return &risW{w: w}, nil
@@ -50,7 +126,10 @@ func (j *jsonlW) Close() error               { return nil }
 
 type csvW struct{ w *csv.Writer }
 
-func (c *csvW) Add(d model.Document) error {
+func (c *csvW) Add(d model.Document) error { return c.w.Write(csvRow(d, cell)) }
+
+// csvRow: una riga con le colonne di csvHeader; esc protegge i campi di testo.
+func csvRow(d model.Document, esc func(string) string) []string {
 	var au, af []string
 	for _, a := range d.Authors {
 		au = append(au, a.Name)
@@ -61,10 +140,10 @@ func (c *csvW) Add(d model.Document) error {
 	if len(au) == 0 && d.Creator != "" {
 		au = []string{d.Creator}
 	}
-	return c.w.Write([]string{d.EID, d.DOI, cell(d.Title), cell(d.Creator), cell(d.Source), d.ISSN, d.CoverDate,
+	return []string{d.EID, d.DOI, esc(d.Title), esc(d.Creator), esc(d.Source), d.ISSN, d.CoverDate,
 		itoa(d.Year), itoa(d.CitedBy), d.Subtype, boolStr(d.OpenAccess),
-		cell(strings.Join(d.Keywords, "; ")), cell(strings.Join(au, "; ")), cell(strings.Join(af, "; ")),
-		cell(d.Abstract), itoa(len(d.Refs)), itoa(d.Enriched)})
+		esc(strings.Join(d.Keywords, "; ")), esc(strings.Join(au, "; ")), esc(strings.Join(af, "; ")),
+		esc(d.Abstract), itoa(len(d.Refs)), itoa(d.Enriched)}
 }
 
 // cell neutralizza le formule nei fogli di calcolo (CSV injection): i testi

@@ -211,6 +211,10 @@ func (s *Service) NewJob(_ context.Context, r NewJobReq) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	formats, err := NormFormats(r.ExportFormats)
+	if err != nil {
+		return 0, err
+	}
 	id, err := engine.NewJob(s.Store, r.Name, r.Query, r.View, r.Split, r.YearFrom, r.YearTo)
 	var bad *engine.InvalidJobError
 	if errors.As(err, &bad) {
@@ -224,7 +228,143 @@ func (s *Service) NewJob(_ context.Context, r NewJobReq) (int64, error) {
 			return 0, err
 		}
 	}
+	if len(formats) > 0 {
+		if err := s.Store.SetJobExportFormats(id, formats); err != nil {
+			return 0, err
+		}
+	}
 	return id, nil
+}
+
+// NormFormats valida e normalizza una lista di formati (senza ripetizioni).
+func NormFormats(in []string) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, f := range in {
+		for _, p := range strings.Split(f, ",") {
+			if strings.TrimSpace(p) == "" {
+				continue
+			}
+			c := export.Canonical(p)
+			if c == "" {
+				return nil, invalid("formato %q non valido (%s)", strings.TrimSpace(p), strings.Join(export.Formats, "|"))
+			}
+			if !seen[c] {
+				seen[c] = true
+				out = append(out, c)
+			}
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) SetJobExportFormats(_ context.Context, id int64, formats []string) ([]string, error) {
+	f, err := NormFormats(formats)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Store.SetJobExportFormats(id, f); errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: job %d", ErrNotFound, id)
+	} else if err != nil {
+		return nil, err
+	}
+	if f == nil {
+		f = []string{}
+	}
+	return f, nil
+}
+
+// JobExportDir è la cartella in cui finiscono le esportazioni del job: la sua
+// cartella di output, altrimenti <data_dir>/exports/job-N.
+func (s *Service) JobExportDir(j *store.Job) string {
+	if j.OutputDir != "" {
+		return j.OutputDir
+	}
+	return filepath.Join(filepath.Dir(s.FilesDir), "exports", fmt.Sprintf("job-%d", j.ID))
+}
+
+func (s *Service) ExportJob(ctx context.Context, id int64, formats []string) ([]string, error) {
+	j, err := s.Store.GetJob(id)
+	if err != nil {
+		return nil, err
+	}
+	if j == nil {
+		return nil, fmt.Errorf("%w: job %d", ErrNotFound, id)
+	}
+	fs := j.ExportFormats
+	if formats != nil {
+		if fs, err = NormFormats(formats); err != nil {
+			return nil, err
+		}
+	}
+	if len(fs) == 0 {
+		return nil, invalid("nessun formato: indicane almeno uno o impostali nel job")
+	}
+	dir := s.JobExportDir(j)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, f := range fs {
+		p := filepath.Join(dir, fmt.Sprintf("job-%d.%s", id, export.Ext(f)))
+		if err := writeAtomic(p, func(w io.Writer) error { return s.Export(ctx, w, f, id, true) }); err != nil {
+			return out, fmt.Errorf("%s: %w", f, err)
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// writeAtomic scrive in un file temporaneo e lo rinomina solo a successo.
+func writeAtomic(path string, write func(io.Writer) error) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".export-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := write(tmp); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o640); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// AutoExport aggiorna le esportazioni automatiche dei job: jobID>0 un solo
+// job, 0 tutti quelli con formati impostati. Gli esiti vanno a logf.
+func (s *Service) AutoExport(ctx context.Context, jobID int64, logf func(string, ...any)) {
+	var jobs []store.Job
+	if jobID > 0 {
+		if j, err := s.Store.GetJob(jobID); err == nil && j != nil {
+			jobs = []store.Job{*j}
+		}
+	} else {
+		jobs, _ = s.Store.ListJobs()
+	}
+	for _, j := range jobs {
+		if len(j.ExportFormats) == 0 {
+			continue
+		}
+		files, err := s.ExportJob(ctx, j.ID, nil)
+		if err != nil {
+			logf("esportazione del job %d: %v", j.ID, err)
+			continue
+		}
+		logf("job %d esportato in %s: %s", j.ID, filepath.Dir(files[0]), strings.Join(baseNames(files), ", "))
+	}
+}
+
+func baseNames(ps []string) []string {
+	out := make([]string, len(ps))
+	for i, p := range ps {
+		out[i] = filepath.Base(p)
+	}
+	return out
 }
 
 func (s *Service) SetJobOutputDir(_ context.Context, id int64, dir string) (string, error) {

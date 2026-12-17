@@ -102,7 +102,8 @@ func (e *Engine) RunJob(ctx context.Context, jobID int64) error {
 	}
 	// lease: un solo esecutore per job, anche tra processi diversi
 	owner := newOwner()
-	if err := e.Store.AcquireJob(jobID, owner, leaseTTL); err != nil {
+	ttl := leaseTTL
+	if err := e.Store.AcquireJob(jobID, owner, ttl); err != nil {
 		if errors.Is(err, store.ErrJobBusy) {
 			return fmt.Errorf("job %d: %w (in questo o in un altro processo)", jobID, err)
 		}
@@ -110,16 +111,18 @@ func (e *Engine) RunJob(ctx context.Context, jobID int64) error {
 	}
 	defer e.Store.ReleaseJob(jobID, owner)
 	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
+	renewed := make(chan struct{})
+	defer func() { cancel(nil); <-renewed }() // il rinnovo termina prima del rilascio
 	go func() {
-		t := time.NewTicker(leaseTTL / 4)
+		defer close(renewed)
+		t := time.NewTicker(ttl / 4)
 		defer t.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if err := e.Store.RenewJob(jobID, owner, leaseTTL); errors.Is(err, store.ErrJobBusy) {
+				if err := e.Store.RenewJob(jobID, owner, ttl); errors.Is(err, store.ErrJobBusy) {
 					cancel(errLeaseLost)
 					return
 				}

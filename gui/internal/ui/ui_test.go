@@ -701,3 +701,37 @@ func TestSelftestFromGUI(t *testing.T) {
 		t.Fatalf("barra: %q", r.a.bar.Text)
 	}
 }
+
+func TestJobExportDialogGUI(t *testing.T) {
+	r := newRig(t, 4)
+	out := filepath.Join(r.dir, "esportazioni")
+	id, _ := r.svc.NewJob(context.Background(), service.NewJobReq{Query: "TITLE(x)", OutputDir: out})
+	r.svc.StartTask(context.Background(), service.TaskReq{Kind: service.TaskJobRun, JobID: id})
+	r.waitTasks()
+	r.a.jobs.refresh()
+	r.a.jobs.table.Select(widget.TableCellID{Row: 0, Col: 0})
+	r.tap(r.a.W, "Esportazione…")
+	m := r.lastModal()
+	var g *widget.CheckGroup
+	for _, o := range objs(m.W.Content()) {
+		if cg, ok := o.(*widget.CheckGroup); ok {
+			g = cg
+		}
+	}
+	if g == nil {
+		t.Fatal("scelta dei formati assente")
+	}
+	g.SetSelected([]string{"xlsx", "bibtex"})
+	r.tap(m.W, "Salva ed esporta ora")
+	ents, _ := os.ReadDir(out)
+	if len(ents) != 2 {
+		t.Fatalf("file esportati: %v", ents)
+	}
+	j, _ := r.svc.Job(context.Background(), id)
+	if strings.Join(j.Job.ExportFormats, ",") != "xlsx,bibtex" {
+		t.Fatalf("formati salvati: %v", j.Job.ExportFormats)
+	}
+	if !strings.Contains(r.lastModal().W.Title(), "Esportazione") {
+		t.Fatal("esito non mostrato")
+	}
+}

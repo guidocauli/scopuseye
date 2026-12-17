@@ -37,7 +37,7 @@ Estrarre decine di migliaia di record da Scopus con script ad hoc significa scon
 - **Arricchimento a priorità**: abstract, parole chiave, affiliazioni complete e riferimenti bibliografici, partendo dai documenti più citati.
 - **Full text**: PDF e XML da Elsevier (ScienceDirect) per le risorse a cui l'istituzione ha diritto, con ripiego sulle versioni open access indicate da Unpaywall. I PDF sono verificati e salvati con SHA-256.
 - **Quote** lette dagli header `X-RateLimit-*` e persistite: a quota esaurita il job si sospende (o attende il reset con `--wait`).
-- **Esportazione** in JSONL, CSV, BibTeX e RIS, con o senza riferimenti.
+- **Esportazione** in JSONL, JSON, CSV, TSV, Excel (.xlsx), BibTeX, RIS e CSL-JSON, anche in più formati alla volta; per ogni job si possono scegliere i formati da riscrivere da soli nella sua cartella a ogni aggiornamento.
 - **Quattro interfacce** sullo stesso nucleo: CLI, TUI, GUI e API REST con eventi SSE e specifica OpenAPI.
 - **Locale o remoto**: TUI e GUI possono lavorare su un server scopuseye in rete.
 - Supporto per il **token istituzionale** (`insttoken`) per l'uso fuori dalla rete dell'ente.
@@ -68,6 +68,16 @@ La GUI richiede un compilatore C e le librerie di sviluppo di OpenGL e X11:
 | Fedora / RHEL | `gcc mesa-libGL-devel libXrandr-devel libXcursor-devel libXinerama-devel libXi-devel libXxf86vm-devel` (Wayland: anche `wayland-devel libxkbcommon-devel`) |
 | Arch | `gcc mesa libxrandr libxcursor libxinerama libxi libxxf86vm` (Wayland: anche `wayland libxkbcommon`) |
 
+### Binari per tutte le piattaforme
+
+```
+./build.sh                                   # CLI + GUI, archivi in ./dist
+./build.sh --formats tar,zip,deb,rpm,arch    # anche pacchetti Linux
+./build.sh --targets linux/amd64 --no-gui    # solo alcune piattaforme
+```
+
+La CLI si compila per Linux (amd64, arm64, armv7), Windows (amd64, arm64), macOS (amd64, arm64) e FreeBSD da qualunque sistema. La GUI dove c'è un compilatore C per la piattaforma (mingw-w64 per Windows, aarch64-linux-gnu-gcc più le librerie arm64 per Linux arm64; macOS da un Mac). In `dist/` anche `SHA256SUMS`. `./build.sh --help` per i dettagli.
+
 ## Configurazione
 
 ```
@@ -90,7 +100,7 @@ scopuseye job new 'TITLE-ABS-KEY(pangenome)' --name pan \
 scopuseye enrich --job 1 --min-cited 20 --limit 2000 --wait   # abstract e riferimenti
 scopuseye fetch  --job 1 --dry-run                            # anteprima del full text
 scopuseye fetch  --job 1 --min-cited 10 --limit 500 --wait
-scopuseye export --job 1 -f bibtex -o pan.bib
+scopuseye export --job 1 -f bibtex,ris,xlsx -o esportazioni/
 ```
 
 Prima prova consigliata sulle API reali: `scopuseye selftest` (circa quattro chiamate: ricerca, lettura dei record, abstract con riferimenti, accesso al full text Elsevier, Unpaywall; con `--save DIR` conserva le risposte grezze per la diagnosi). Poi `enrich --limit 5`, `fetch --dry-run` e `fetch --limit 20`.
@@ -125,7 +135,18 @@ scopuseye job dir 1 /dati/elixir/pangenoma     # cambia la cartella (senza perco
 ```
 
 - `fetch --job N` salva il full text in `<cartella>/<anno>/<doi>.pdf` invece che in `<data_dir>/files`; `fetch --dir` resta disponibile come destinazione esplicita.
-- `export --job N` senza `-o` scrive `<cartella>/job-N.<estensione>`; `-o -` forza lo standard output.
+- `export --job N` senza `-o` scrive `<cartella>/job-N.<estensione>`; `-o -` forza lo standard output. Con più formati (`-f csv,bibtex,ris`) scrive un file per formato.
+- `--formats csv,xlsx,ris` (o `job formats N csv,xlsx,ris`) sceglie i formati da riscrivere da soli nella cartella del job a fine estrazione, arricchimento e download; senza cartella di output vanno in `<data_dir>/exports/job-N`.
+
+| Formato | Uso |
+|---|---|
+| `jsonl` | un documento per riga, completo (abstract, riferimenti) |
+| `json` | un unico array JSON |
+| `csv`, `tsv` | fogli di calcolo, R, pandas |
+| `xlsx` | Excel, con un foglio per i riferimenti |
+| `bibtex` | LaTeX |
+| `ris` | Zotero, Mendeley, EndNote |
+| `csljson` | Zotero, pandoc, citeproc |
 - I file già scaricati non vengono spostati quando si cambia cartella.
 - GUI: campo «Cartella di output» nel dialogo del nuovo job e pulsante «Cartella di output…» nella scheda Job. TUI: campo nel modulo del nuovo job.
 - Con il server API le cartelle sono relative a una radice (`serve --output-root`, o `output_root` nella sezione `[server]`, default `<data_dir>/output`): un client remoto non può far scrivere il server fuori da lì, e le risposte non mostrano percorsi assoluti del server.
@@ -225,7 +246,7 @@ Pulling tens of thousands of records out of Scopus with ad hoc scripts means fig
 - **Prioritised enrichment**: abstracts, keywords, full affiliations and reference lists, starting with the most cited documents.
 - **Full text**: PDF and XML from Elsevier (ScienceDirect) for resources your institution is entitled to, falling back to the open-access versions reported by Unpaywall. PDFs are validated and stored with a SHA-256.
 - **Quotas** read from `X-RateLimit-*` headers and persisted: when exhausted the job pauses (or waits for the reset with `--wait`).
-- **Export** to JSONL, CSV, BibTeX and RIS, with or without references.
+- **Export** to JSONL, JSON, CSV, TSV, Excel (.xlsx), BibTeX, RIS and CSL-JSON, several formats at once; each job can list formats that are rewritten automatically into its folder on every update.
 - **Four interfaces** on one core: CLI, TUI, GUI and a REST API with SSE events and an OpenAPI spec.
 - **Local or remote**: the TUI and GUI can work against a scopuseye server over the network.
 - **Institutional token** (`insttoken`) support for use outside your institution's network.
@@ -255,6 +276,16 @@ The GUI needs a C compiler and the OpenGL and X11 development libraries:
 | Debian / Ubuntu | `gcc libgl1-mesa-dev xorg-dev` (Wayland: also `libwayland-dev libxkbcommon-dev`) |
 | Fedora / RHEL | `gcc mesa-libGL-devel libXrandr-devel libXcursor-devel libXinerama-devel libXi-devel libXxf86vm-devel` (Wayland: also `wayland-devel libxkbcommon-devel`) |
 | Arch | `gcc mesa libxrandr libxcursor libxinerama libxi libxxf86vm` (Wayland: also `wayland libxkbcommon`) |
+
+### Binaries for every platform
+
+```
+./build.sh                                   # CLI + GUI, archives in ./dist
+./build.sh --formats tar,zip,deb,rpm,arch    # Linux packages too
+./build.sh --targets linux/amd64 --no-gui    # selected platforms only
+```
+
+The CLI builds for Linux (amd64, arm64, armv7), Windows (amd64, arm64), macOS (amd64, arm64) and FreeBSD from any system. The GUI builds where a C compiler for the platform is available (mingw-w64 for Windows, aarch64-linux-gnu-gcc plus arm64 libraries for Linux arm64; macOS from a Mac). `dist/` also holds `SHA256SUMS`. See `./build.sh --help`.
 
 ## Configuration
 
@@ -313,7 +344,18 @@ scopuseye job dir 1 /data/elixir/pangenome     # change it (no path: back to the
 ```
 
 - `fetch --job N` stores full text at `<folder>/<year>/<doi>.pdf` instead of `<data_dir>/files`; `fetch --dir` is still available as an explicit destination.
-- `export --job N` without `-o` writes `<folder>/job-N.<extension>`; `-o -` forces standard output.
+- `export --job N` without `-o` writes `<folder>/job-N.<extension>`; `-o -` forces standard output. With several formats (`-f csv,bibtex,ris`) it writes one file per format.
+- `--formats csv,xlsx,ris` (or `job formats N csv,xlsx,ris`) picks the formats rewritten automatically into the job folder after extraction, enrichment and downloads; without an output folder they go to `<data_dir>/exports/job-N`.
+
+| Format | Use |
+|---|---|
+| `jsonl` | one complete document per line (abstract, references) |
+| `json` | a single JSON array |
+| `csv`, `tsv` | spreadsheets, R, pandas |
+| `xlsx` | Excel, with a sheet for references |
+| `bibtex` | LaTeX |
+| `ris` | Zotero, Mendeley, EndNote |
+| `csljson` | Zotero, pandoc, citeproc |
 - Files already downloaded are not moved when the folder changes.
 - GUI: an "output folder" field in the new-job dialog and a button in the Jobs tab. TUI: a field in the new-job form.
 - With the API server, folders are relative to a root (`serve --output-root`, or `output_root` in the `[server]` section, default `<data_dir>/output`): a remote client cannot make the server write outside it, and responses never show absolute server paths.

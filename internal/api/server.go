@@ -140,6 +140,41 @@ func (s *Server) routes() {
 		}
 		s.reply(w, r, 200, d, err)
 	})
+	s.handle("PUT", "/jobs/{id}/export_formats", false, func(w http.ResponseWriter, r *http.Request) {
+		id, ok := s.pathID(w, r)
+		if !ok {
+			return
+		}
+		var req struct {
+			Formats *[]string `json:"export_formats"`
+		}
+		if !s.decode(w, r, &req) {
+			return
+		}
+		if req.Formats == nil {
+			writeErr(w, 400, "invalid_request", "export_formats richiesto (lista vuota = nessuna esportazione automatica)")
+			return
+		}
+		f, err := s.svc.SetJobExportFormats(r.Context(), id, *req.Formats)
+		s.reply(w, r, 200, map[string][]string{"export_formats": f}, err)
+	})
+	s.handle("POST", "/jobs/{id}/export", false, func(w http.ResponseWriter, r *http.Request) {
+		id, ok := s.pathID(w, r)
+		if !ok {
+			return
+		}
+		var req struct {
+			Formats []string `json:"formats"`
+		}
+		if r.ContentLength != 0 && !s.decode(w, r, &req) {
+			return
+		}
+		files, err := s.svc.ExportJob(r.Context(), id, req.Formats)
+		for i := range files {
+			files[i] = s.relOut(files[i])
+		}
+		s.reply(w, r, 200, map[string][]string{"files": files}, err)
+	})
 	s.handle("PUT", "/jobs/{id}/output_dir", false, func(w http.ResponseWriter, r *http.Request) {
 		id, ok := s.pathID(w, r)
 		if !ok {
@@ -543,33 +578,28 @@ func (s *Server) sse(w http.ResponseWriter, r *http.Request) {
 
 // ---- export e file ----
 
-var exportTypes = map[string]string{
-	"jsonl": "application/x-ndjson", "json": "application/x-ndjson",
-	"csv": "text/csv; charset=utf-8", "bibtex": "application/x-bibtex; charset=utf-8", "bib": "application/x-bibtex; charset=utf-8",
-	"ris": "application/x-research-info-systems; charset=utf-8",
-}
-
 func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	format := r.URL.Query().Get("format")
 	if format == "" {
 		format = "jsonl"
 	}
-	ct, ok := exportTypes[strings.ToLower(format)]
-	if !ok {
+	canon := export.Canonical(format)
+	if canon == "" {
 		writeErr(w, 400, "invalid_request", fmt.Sprintf("formato %q non supportato (%s)", format, strings.Join(export.Formats, "|")))
 		return
 	}
+	ct := export.ContentType(canon)
 	job, err := optInt(r, "job")
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	refs := r.URL.Query().Get("refs") == "1" || r.URL.Query().Get("refs") == "true"
-	ext := strings.ToLower(format)
+	ext := export.Ext(canon)
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="scopuseye-export.%s"`, ext))
 	cw := &countingWriter{w: w}
-	if err := s.svc.Export(r.Context(), cw, ext, int64(job), refs); err != nil {
+	if err := s.svc.Export(r.Context(), cw, canon, int64(job), refs); err != nil {
 		if cw.n == 0 && !cw.wrote {
 			w.Header().Del("Content-Disposition")
 			s.fail(w, r, err)

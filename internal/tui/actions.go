@@ -10,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/guidocauli/scopuseye/internal/export"
 	"github.com/guidocauli/scopuseye/internal/model"
 	"github.com/guidocauli/scopuseye/internal/service"
 	"github.com/guidocauli/scopuseye/internal/store"
@@ -61,8 +62,9 @@ func (m *Model) openForm(query, name string) {
 	yf, yt := textField("Dall'anno (vuoto = tutti)", ""), textField("All'anno", "")
 	view := choiceField("Vista", 1, "STANDARD", "COMPLETE")
 	out := textField("Cartella di output (vuota = predefinita)", "")
+	fmts := textField("Esportazione automatica (es. csv,ris,xlsx)", "")
 	run := boolField("Avvia subito", false)
-	f := &form{title: "Nuovo job", fields: []*field{q, n, yf, yt, view, out, run},
+	f := &form{title: "Nuovo job", fields: []*field{q, n, yf, yt, view, out, fmts, run},
 		note: "Con anno iniziale e finale il job viene diviso per anno: parti più piccole, riprese più rapide.\nVista STANDARD: 200 record per chiamata, solo l'autore principale. COMPLETE: 25 per chiamata, tutti gli autori."}
 	f.submit = func() (tea.Cmd, error) {
 		from, err := intField(yf, "anno iniziale")
@@ -73,8 +75,12 @@ func (m *Model) openForm(query, name string) {
 		if err != nil {
 			return nil, err
 		}
+		ef, err := service.NormFormats([]string{fmts.text()})
+		if err != nil {
+			return nil, err
+		}
 		req := service.NewJobReq{Query: q.text(), Name: n.text(), View: view.choice(), Split: "none",
-			YearFrom: from, YearTo: to, OutputDir: m.localPath(out.text())}
+			YearFrom: from, YearTo: to, OutputDir: m.localPath(out.text()), ExportFormats: ef}
 		if from > 0 && to > 0 {
 			req.Split = "year"
 		}
@@ -247,18 +253,16 @@ func (m *Model) outDirForm(j *store.Job) {
 
 // ---- esportazione (scritta sul computer locale anche con un server remoto) ----
 
-var exportExt = map[string]string{"jsonl": "jsonl", "csv": "csv", "bibtex": "bib", "ris": "ris"}
-
 func (m *Model) exportForm(j *store.Job) {
-	format := choiceField("Formato", 0, "jsonl", "csv", "bibtex", "ris")
-	refs := boolField("Abstract e riferimenti (jsonl)", true)
+	format := choiceField("Formato", 0, export.Formats...)
+	refs := boolField("Abstract e riferimenti (jsonl, json, xlsx, csljson)", true)
 	scope := choiceField("Documenti", 1, "tutto l'archivio", "solo il job")
 	if j == nil {
 		scope = choiceField("Documenti", 0, "tutto l'archivio")
 	}
 	path := textField("File", "")
 	defaultPath := func() string {
-		ext := exportExt[format.choice()]
+		ext := export.Ext(format.choice())
 		if j != nil && j.OutputDir != "" && !m.Remote && scope.choice() == "solo il job" {
 			return filepath.Join(j.OutputDir, fmt.Sprintf("job-%d.%s", j.ID, ext))
 		}
@@ -278,6 +282,48 @@ func (m *Model) exportForm(j *store.Job) {
 		fm, withRefs := format.choice(), refs.on
 		write := func(w io.Writer) error { return m.be.Export(m.ctx(), w, fm, id, withRefs) }
 		return m.saveTo(p, "esportazione", write), nil
+	}
+	m.openFormSpec(f)
+}
+
+// jobFormatsForm: formati di esportazione automatica del job ed eventuale
+// esportazione immediata nella sua cartella.
+func (m *Model) jobFormatsForm(j *store.Job) {
+	fl := textField("Formati (vuoto = nessuno)", strings.Join(j.ExportFormats, ","))
+	now := boolField("Esporta subito nella cartella del job", true)
+	var lines []string
+	for _, f := range export.Formats {
+		lines = append(lines, fmt.Sprintf("%-8s %s", f, export.Describe(f)))
+	}
+	id := j.ID
+	note := "Separati da virgola. Vengono riscritti nella cartella del job a ogni aggiornamento.\n" + strings.Join(lines, "\n")
+	if m.Remote {
+		note += "\nCon un server remoto i file restano sul server."
+	}
+	f := &form{title: fmt.Sprintf("Esportazione automatica del job %d", id), fields: []*field{fl, now}, note: note}
+	f.submit = func() (tea.Cmd, error) {
+		list, err := service.NormFormats([]string{fl.text()})
+		if err != nil {
+			return nil, err
+		}
+		exportNow := now.on && len(list) > 0
+		return func() tea.Msg {
+			got, err := m.be.SetJobExportFormats(m.ctx(), id, list)
+			if err != nil {
+				return actionMsg{err: err}
+			}
+			if !exportNow {
+				if len(got) == 0 {
+					return actionMsg{text: fmt.Sprintf("job %d: nessuna esportazione automatica", id)}
+				}
+				return actionMsg{text: fmt.Sprintf("job %d: esportazione automatica %s", id, strings.Join(got, ", "))}
+			}
+			files, err := m.be.ExportJob(m.ctx(), id, nil)
+			if err != nil {
+				return actionMsg{err: err}
+			}
+			return actionMsg{text: fmt.Sprintf("job %d esportato: %s", id, strings.Join(files, ", "))}
+		}, nil
 	}
 	m.openFormSpec(f)
 }

@@ -16,6 +16,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
+	"github.com/guidocauli/scopuseye/internal/export"
 	"github.com/guidocauli/scopuseye/internal/model"
 	"github.com/guidocauli/scopuseye/internal/service"
 	"github.com/guidocauli/scopuseye/internal/store"
@@ -534,9 +535,12 @@ func atomicWrite(path string, write func(io.Writer) error) error {
 // ---- esportazione ----
 
 func (a *App) exportDialog(j *store.Job) {
-	format := widget.NewSelect([]string{"jsonl", "csv", "bibtex", "ris"}, nil)
+	format := widget.NewSelect(export.Formats, nil)
 	format.SetSelected("jsonl")
-	refs := widget.NewCheck("Includi abstract e riferimenti (solo JSONL)", nil)
+	refs := widget.NewCheck("Includi abstract e riferimenti (jsonl, json, xlsx, csljson)", nil)
+	refs.SetChecked(true)
+	desc := widget.NewLabel("")
+	desc.Wrapping = fyne.TextWrapWord
 	scope := widget.NewCheck("Solo il job selezionato nel filtro", nil)
 	if j != nil {
 		scope.SetChecked(true)
@@ -545,7 +549,8 @@ func (a *App) exportDialog(j *store.Job) {
 	}
 	path := widget.NewEntry()
 	setDefault := func() {
-		ext := map[string]string{"jsonl": "jsonl", "csv": "csv", "bibtex": "bib", "ris": "ris"}[format.Selected]
+		ext := export.Ext(format.Selected)
+		desc.SetText(export.Describe(format.Selected))
 		// export di un job con cartella di output (in locale): lì dentro
 		if j != nil && j.OutputDir != "" && a.Op.Remote == "" {
 			path.SetText(filepath.Join(j.OutputDir, fmt.Sprintf("job-%d.%s", j.ID, ext)))
@@ -568,7 +573,7 @@ func (a *App) exportDialog(j *store.Job) {
 	})
 	bGo.Importance = widget.HighImportance
 	m = a.newModal(nil, "Esporta documenti", container.NewBorder(nil, container.NewHBox(layout.NewSpacer(), bCancel, bGo), nil, nil,
-		widget.NewForm(widget.NewFormItem("Formato", format), widget.NewFormItem("", refs), widget.NewFormItem("", scope), widget.NewFormItem("File", path))),
+		widget.NewForm(widget.NewFormItem("Formato", format), widget.NewFormItem("", desc), widget.NewFormItem("", refs), widget.NewFormItem("", scope), widget.NewFormItem("File", path))),
 		fyne.NewSize(600, 260))
 	m.Show()
 }

@@ -189,6 +189,25 @@ func (c *Client) SetJobOutputDir(ctx context.Context, id int64, dir string) (str
 	return out.OutputDir, err
 }
 
+func (c *Client) SetJobExportFormats(ctx context.Context, id int64, formats []string) ([]string, error) {
+	if formats == nil {
+		formats = []string{}
+	}
+	var out struct {
+		Formats []string `json:"export_formats"`
+	}
+	err := c.json(ctx, "PUT", "/jobs/"+strconv.FormatInt(id, 10)+"/export_formats", nil, map[string][]string{"export_formats": formats}, &out)
+	return out.Formats, err
+}
+
+func (c *Client) ExportJob(ctx context.Context, id int64, formats []string) ([]string, error) {
+	var out struct {
+		Files []string `json:"files"`
+	}
+	err := c.json(ctx, "POST", "/jobs/"+strconv.FormatInt(id, 10)+"/export", nil, map[string][]string{"formats": formats}, &out)
+	return out.Files, err
+}
+
 func (c *Client) StartTask(ctx context.Context, r service.TaskReq) (*service.TaskInfo, error) {
 	var out service.TaskInfo
 	if err := c.json(ctx, "POST", "/tasks", nil, r, &out); err != nil {

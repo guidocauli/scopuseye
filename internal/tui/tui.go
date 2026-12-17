@@ -460,6 +460,8 @@ func (m *Model) jobAction(key string, j *store.Job) (tea.Model, tea.Cmd) {
 		m.outDirForm(j)
 	case "w":
 		m.exportForm(j)
+	case "F":
+		m.jobFormatsForm(j)
 	case "d":
 		id := j.ID
 		m.confirmThen(fmt.Sprintf("Eliminare il job %d (i documenti restano)?", id), func() tea.Msg {

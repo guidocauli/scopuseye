@@ -13,6 +13,7 @@ import (
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/widget"
 
+	"github.com/guidocauli/scopuseye/internal/export"
 	"github.com/guidocauli/scopuseye/internal/service"
 	"github.com/guidocauli/scopuseye/internal/store"
 )
@@ -29,7 +30,7 @@ type jobsTab struct {
 	busy     atomic.Bool
 	dbusy    atomic.Bool
 
-	bRun, bEnrich, bFetch, bDel, bDir *widget.Button
+	bRun, bEnrich, bFetch, bDel, bDir, bExp *widget.Button
 }
 
 func newJobsTab(a *App) *jobsTab { return &jobsTab{a: a, sel: -1} }
@@ -137,9 +138,10 @@ func (t *jobsTab) content() fyne.CanvasObject {
 	t.bFetch = widget.NewButton("Full text…", func() { t.a.fetchDialog(t.selectedJob()) })
 	t.bDel = widget.NewButton("Elimina…", t.del)
 	t.bDir = widget.NewButton("Cartella di output…", t.setDir)
+	t.bExp = widget.NewButton("Esportazione…", func() { t.a.jobExportDialog(t.selectedJob()) })
 	bRef := widget.NewButton("Aggiorna", func() { t.refresh() })
 	t.updateButtons()
-	bar := container.NewHScroll(container.NewHBox(bNew, t.bRun, t.bEnrich, t.bFetch, t.bDir, t.bDel, bRef))
+	bar := container.NewHScroll(container.NewHBox(bNew, t.bRun, t.bEnrich, t.bFetch, t.bDir, t.bExp, t.bDel, bRef))
 
 	lower := container.NewBorder(t.detail, nil, nil, nil, t.parts)
 	return container.NewBorder(bar, nil, nil, nil, container.NewVSplit(t.table, lower))
@@ -174,7 +176,7 @@ func (t *jobsTab) selectedJob() *store.Job {
 
 func (t *jobsTab) updateButtons() {
 	has := t.selectedJob() != nil
-	for _, b := range []*widget.Button{t.bRun, t.bEnrich, t.bFetch, t.bDel, t.bDir} {
+	for _, b := range []*widget.Button{t.bRun, t.bEnrich, t.bFetch, t.bDel, t.bDir, t.bExp} {
 		if b == nil {
 			continue
 		}
@@ -242,6 +244,9 @@ func (t *jobsTab) loadDetail() {
 			} else {
 				fmt.Fprintf(&b, "\nCartella di output: predefinita (%s)", t.a.defaultOutputHint())
 			}
+			if len(j.ExportFormats) > 0 {
+				fmt.Fprintf(&b, "\nEsportazione automatica: %s", strings.Join(j.ExportFormats, ", "))
+			}
 			if j.Error != "" {
 				fmt.Fprintf(&b, "\nErrore: %s", j.Error)
 			}
@@ -252,6 +257,73 @@ func (t *jobsTab) loadDetail() {
 			t.parts.Refresh()
 		}
 	})
+}
+
+// jobExportDialog: formati di esportazione automatica del job ed esportazione
+// immediata nella sua cartella.
+func (a *App) jobExportDialog(j *store.Job) {
+	if j == nil {
+		return
+	}
+	id := j.ID
+	group := widget.NewCheckGroup(export.Formats, nil)
+	group.SetSelected(j.ExportFormats)
+	var lines []string
+	for _, f := range export.Formats {
+		lines = append(lines, f+": "+export.Describe(f))
+	}
+	help := widget.NewLabel(strings.Join(lines, "\n"))
+	note := widget.NewLabel("I formati scelti vengono riscritti nella cartella del job a ogni estrazione, arricchimento o download che lo riguarda.")
+	note.Wrapping = fyne.TextWrapWord
+	if a.Op.Remote != "" {
+		note.SetText(note.Text + " I file restano sul server.")
+	}
+	var m *modal
+	save := func(then func()) {
+		sel := group.Selected
+		a.bg(func() func() {
+			_, err := a.B.SetJobExportFormats(context.Background(), id, sel)
+			return func() {
+				if err != nil {
+					a.showErrorIn(m.W, err)
+					return
+				}
+				if then != nil {
+					then()
+				}
+				a.jobs.refresh()
+			}
+		})
+	}
+	bCancel := widget.NewButton("Annulla", func() { m.Hide() })
+	bSave := widget.NewButton("Salva formati", func() { save(func() { m.Hide(); a.setStatus(fmt.Sprintf("Job %d: formati salvati", id)) }) })
+	bNow := widget.NewButton("Salva ed esporta ora", func() {
+		sel := group.Selected
+		if len(sel) == 0 {
+			a.showErrorIn(m.W, fmt.Errorf("scegli almeno un formato"))
+			return
+		}
+		save(func() {
+			m.Hide()
+			a.setStatus("Esportazione in corso…")
+			a.bg(func() func() {
+				files, err := a.B.ExportJob(context.Background(), id, sel)
+				return func() {
+					if err != nil {
+						a.showError(err)
+						return
+					}
+					a.showInfo("Esportazione", "File scritti:\n"+strings.Join(files, "\n"))
+					a.setStatus(fmt.Sprintf("Job %d esportato (%d file)", id, len(files)))
+				}
+			})
+		})
+	})
+	bNow.Importance = widget.HighImportance
+	m = a.newModal(nil, fmt.Sprintf("Esportazione del job %d", id), container.NewBorder(note,
+		container.NewHBox(layout.NewSpacer(), bCancel, bSave, bNow), nil, nil,
+		container.NewVScroll(container.NewVBox(group, widget.NewSeparator(), help))), fyne.NewSize(640, 460))
+	m.Show()
 }
 
 // setDir cambia la cartella di output del job selezionato.
@@ -345,6 +417,8 @@ func (a *App) newJobDialog(query string) {
 	view := widget.NewSelect([]string{"COMPLETE", "STANDARD"}, nil)
 	view.SetSelected("COMPLETE")
 	byYear := widget.NewCheck("Dividi per anno (parti più piccole, riprese più rapide)", nil)
+	autoFmt := widget.NewCheckGroup(export.Formats, nil)
+	autoFmt.Horizontal = true
 	outDir := widget.NewEntry()
 	outDir.SetPlaceHolder("vuota = predefinita (" + a.defaultOutputHint() + ")")
 	from, to := widget.NewEntry(), widget.NewEntry()
@@ -361,10 +435,11 @@ func (a *App) newJobDialog(query string) {
 		widget.NewFormItem("Dall'anno", from),
 		widget.NewFormItem("All'anno", to),
 		widget.NewFormItem("Cartella di output", outDir),
+		widget.NewFormItem("Esportazione automatica", autoFmt),
 	)
 	build := func() (service.NewJobReq, error) {
 		r := service.NewJobReq{Name: strings.TrimSpace(name.Text), Query: strings.TrimSpace(q.Text), View: view.Selected, Split: "none",
-			OutputDir: expandHome(strings.TrimSpace(outDir.Text))}
+			OutputDir: expandHome(strings.TrimSpace(outDir.Text)), ExportFormats: autoFmt.Selected}
 		if byYear.Checked {
 			r.Split = "year"
 		}

@@ -128,6 +128,11 @@ func (s *Service) StartTask(_ context.Context, r TaskReq) (*TaskInfo, error) {
 		defer m.wg.Done()
 		defer cancel()
 		summary, err := s.safeRun(ctx, t, r)
+		// esportazioni automatiche: a lavoro concluso o sospeso per quota
+		var pausedQ *engine.ErrPaused
+		if err == nil || errors.As(err, &pausedQ) {
+			s.AutoExport(context.WithoutCancel(ctx), r.JobID, t.logf)
+		}
 		t.mu.Lock()
 		t.info.Ended = time.Now()
 		t.info.Summary = summary

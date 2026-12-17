@@ -164,6 +164,7 @@ func TestFullFlow(t *testing.T) {
 	r.key("enter") // → anno a
 	r.key("enter") // → vista
 	r.key("enter") // → cartella di output
+	r.key("enter") // → formati
 	r.key("enter") // → avvia subito
 	r.key("enter") // crea
 	if jobs, _ := r.svc.Jobs(context.Background()); len(jobs) != 1 || jobs[0].Name != "prova" || jobs[0].Split != "none" || jobs[0].View != "COMPLETE" {

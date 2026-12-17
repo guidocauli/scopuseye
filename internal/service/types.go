@@ -69,6 +69,8 @@ type NewJobReq struct {
 	YearTo   int    `json:"year_to,omitempty"`
 	// OutputDir: cartella di output del job (full text ed export); vuota = predefinita.
 	OutputDir string `json:"output_dir,omitempty"`
+	// ExportFormats: formati scritti nella cartella del job a ogni aggiornamento.
+	ExportFormats []string `json:"export_formats,omitempty"`
 }
 
 type JobDetail struct {
@@ -151,6 +153,11 @@ type Backend interface {
 	// SetJobOutputDir cambia la cartella di output ("" = predefinita); i file
 	// già scaricati restano dove sono.
 	SetJobOutputDir(ctx context.Context, id int64, dir string) (string, error)
+	// SetJobExportFormats imposta i formati di esportazione automatica (vuoto = nessuna).
+	SetJobExportFormats(ctx context.Context, id int64, formats []string) ([]string, error)
+	// ExportJob scrive i risultati del job nella sua cartella, nei formati
+	// indicati (nil = quelli del job); restituisce i file scritti.
+	ExportJob(ctx context.Context, id int64, formats []string) ([]string, error)
 
 	StartTask(ctx context.Context, r TaskReq) (*TaskInfo, error)
 	Tasks(ctx context.Context) ([]TaskInfo, error)

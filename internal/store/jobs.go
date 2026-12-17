@@ -3,27 +3,31 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/guidocauli/scopuseye/internal/model"
 )
 
 type Job struct {
-	ID        int64     `json:"id"`
-	Name      string    `json:"name"`
-	Query     string    `json:"query"`
-	View      string    `json:"view"`
-	Split     string    `json:"split"`
-	OutputDir string    `json:"output_dir,omitempty"` // cartella del full text e degli export ("" = predefinita)
-	Status    string    `json:"status"`               // pending | running | paused_quota | paused | done | error
-	Error     string    `json:"error,omitempty"`
-	ResumeAt  time.Time `json:"resume_at,omitempty"`
-	Created   time.Time `json:"created"`
-	Updated   time.Time `json:"updated"`
-	Parts     int       `json:"parts"`
-	PartsDone int       `json:"parts_done"`
-	Fetched   int       `json:"fetched"`
-	Total     int       `json:"total"` // somma dei totali noti (-1 escluso)
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Query     string `json:"query"`
+	View      string `json:"view"`
+	Split     string `json:"split"`
+	OutputDir string `json:"output_dir,omitempty"` // cartella del full text e degli export ("" = predefinita)
+	// ExportFormats: formati in cui i risultati del job vengono scritti nella
+	// sua cartella a ogni aggiornamento (vuoto = nessuna esportazione automatica).
+	ExportFormats []string  `json:"export_formats,omitempty"`
+	Status        string    `json:"status"` // pending | running | paused_quota | paused | done | error
+	Error         string    `json:"error,omitempty"`
+	ResumeAt      time.Time `json:"resume_at,omitempty"`
+	Created       time.Time `json:"created"`
+	Updated       time.Time `json:"updated"`
+	Parts         int       `json:"parts"`
+	PartsDone     int       `json:"parts_done"`
+	Fetched       int       `json:"fetched"`
+	Total         int       `json:"total"` // somma dei totali noti (-1 escluso)
 }
 
 type Part struct {
@@ -61,7 +65,7 @@ func (s *Store) CreateJob(name, query, view, split string, parts []PartSpec) (in
 	return id, tx.Commit()
 }
 
-const jobSel = `SELECT j.id,j.name,j.query,j.view,j.split,j.status,j.error,j.resume_at,j.created,j.updated,j.lease_until,j.output_dir,
+const jobSel = `SELECT j.id,j.name,j.query,j.view,j.split,j.status,j.error,j.resume_at,j.created,j.updated,j.lease_until,j.output_dir,j.export_formats,
  (SELECT COUNT(*) FROM job_parts WHERE job_id=j.id),
  (SELECT COUNT(*) FROM job_parts WHERE job_id=j.id AND done=1),
  (SELECT COALESCE(SUM(fetched),0) FROM job_parts WHERE job_id=j.id),
@@ -71,8 +75,12 @@ const jobSel = `SELECT j.id,j.name,j.query,j.view,j.split,j.status,j.error,j.res
 func scanJob(r scanner) (Job, error) {
 	var j Job
 	var resume, cr, up, lease int64
-	err := r.Scan(&j.ID, &j.Name, &j.Query, &j.View, &j.Split, &j.Status, &j.Error, &resume, &cr, &up, &lease, &j.OutputDir,
+	var formats string
+	err := r.Scan(&j.ID, &j.Name, &j.Query, &j.View, &j.Split, &j.Status, &j.Error, &resume, &cr, &up, &lease, &j.OutputDir, &formats,
 		&j.Parts, &j.PartsDone, &j.Fetched, &j.Total)
+	if formats != "" {
+		j.ExportFormats = strings.Split(formats, ",")
+	}
 	// "running" con il lease scaduto: il processo che lo eseguiva è terminato
 	if j.Status == "running" && lease < time.Now().Unix() {
 		j.Status, j.Error = "paused", "interrotto (il processo che lo eseguiva è terminato)"
@@ -176,6 +184,18 @@ func (s *Store) SetJobStatus(id int64, status, errMsg string, resumeAt time.Time
 // SetJobOutputDir imposta la cartella di output del job ("" = predefinita).
 func (s *Store) SetJobOutputDir(id int64, dir string) error {
 	res, err := s.db.Exec(`UPDATE jobs SET output_dir=?,updated=? WHERE id=?`, dir, time.Now().Unix(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// SetJobExportFormats imposta i formati di esportazione automatica del job.
+func (s *Store) SetJobExportFormats(id int64, formats []string) error {
+	res, err := s.db.Exec(`UPDATE jobs SET export_formats=?,updated=? WHERE id=?`, strings.Join(formats, ","), time.Now().Unix(), id)
 	if err != nil {
 		return err
 	}

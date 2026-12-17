@@ -125,9 +125,9 @@ func (m *Model) footer() string {
 	case m.ask != nil:
 		help = "s conferma · un altro tasto annulla"
 	case m.sc == scJobs:
-		help = "n nuovo · x avvia · e arricchisci · f full text · o cartella · w esporta · d elimina · Invio dettaglio · ? aiuto"
+		help = "n nuovo · x avvia · e arricchisci · f full text · o cartella · w esporta · F formati · d elimina · Invio dettaglio · ? aiuto"
 	case m.sc == scJobDetail:
-		help = "x avvia · e arricchisci · f full text · o cartella · w esporta · d elimina · Esc indietro"
+		help = "x avvia · e arricchisci · f full text · o cartella · w esporta · F formati · d elimina · Esc indietro"
 	case m.sc == scDocs:
 		help = "/ cerca · s ordine · c citazioni · a arricchiti · p PDF · J job · x azzera · ←→ pagine · w esporta · Invio dettaglio"
 	case m.sc == scDocDetail:
@@ -150,7 +150,8 @@ const helpText = `Schede: 1 Job · 2 Documenti · 3 Cerca · 4 Stato (anche Tab 
 Ovunque: ? aiuto · q esci · ↑↓ (o j k, rotella) muovi · g/G inizio/fine
 
 Job: n nuovo job · Invio dettaglio · x avvia o riprendi · e arricchisci (opzioni)
-     f full text (formati, fonti, ritenta) · o cartella di output · w esporta · d elimina
+     f full text (formati, fonti, ritenta) · o cartella di output · w esporta su file
+     F formati di esportazione automatica nella cartella del job · d elimina
 Documenti: / testo · s ordine · c citazioni minime · a arricchiti · p con PDF
      J filtra per job · x azzera filtri · ←→ pagine · Invio dettaglio · w esporta
 Dettaglio documento: s salva il full text · PgSu/PgGiù scorri · Esc indietro
@@ -264,6 +265,9 @@ func (m *Model) jobDetailView() string {
 		b.WriteString(trunc("Output: "+j.OutputDir, m.w) + "\n")
 	} else {
 		b.WriteString(stDim.Render("Output: cartella predefinita") + "\n")
+	}
+	if len(j.ExportFormats) > 0 {
+		b.WriteString("Esportazione automatica: " + strings.Join(j.ExportFormats, ", ") + "\n")
 	}
 	if j.Error != "" {
 		b.WriteString(stErr.Render(trunc("Errore: "+j.Error, m.w)) + "\n")

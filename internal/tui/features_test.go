@@ -10,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/guidocauli/scopuseye/internal/export"
 	"github.com/guidocauli/scopuseye/internal/service"
 )
 
@@ -111,11 +112,15 @@ func TestExportFormAndOverwrite(t *testing.T) {
 	r.ready(6)
 	out := filepath.Join(t.TempDir(), "sotto", "dati.bib")
 	r.key("w")
-	r.key("right") // formato: csv
-	r.key("right") // bibtex
-	r.key("down")  // refs
-	r.key("down")  // documenti
-	r.key("down")  // file
+	for _, f := range export.Formats { // fino a bibtex
+		if f == "bibtex" {
+			break
+		}
+		r.key("right")
+	}
+	r.key("down") // refs
+	r.key("down") // documenti
+	r.key("down") // file
 	r.typ(out)
 	r.key("enter")
 	b, err := os.ReadFile(out)
@@ -229,7 +234,7 @@ func TestNewJobStartImmediately(t *testing.T) {
 	r := newRig(t, 5)
 	r.key("n")
 	r.typ("TITLE(x)")
-	for i := 0; i < 6; i++ {
+	for i := 0; i < 7; i++ {
 		r.key("down")
 	}
 	r.key("space") // avvia subito
@@ -319,5 +324,35 @@ func TestFormsRobustSizes(t *testing.T) {
 			}
 			r.m.fm, r.m.help = nil, false
 		}
+	}
+}
+
+func TestJobFormatsForm(t *testing.T) {
+	r := newRig(t, 5)
+	id := r.ready(5)
+	out := filepath.Join(t.TempDir(), "o")
+	if _, err := r.svc.SetJobOutputDir(context.Background(), id, out); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(r.m.loadJobs(), 0)
+	r.key("F")
+	r.wantView("Esportazione automatica del job")
+	r.typ("csv,doc")
+	r.key("ctrl+s")
+	if r.m.fm == nil || !strings.Contains(r.m.fm.err, "non valido") {
+		t.Fatalf("formato non valido accettato: %+v", r.m.fm)
+	}
+	r.send(tea.KeyMsg{Type: tea.KeyCtrlU})
+	r.typ("csv,ris")
+	r.key("ctrl+s") // con "esporta subito"
+	j, _ := r.svc.Job(context.Background(), id)
+	if strings.Join(j.Job.ExportFormats, ",") != "csv,ris" {
+		t.Fatalf("formati: %v", j.Job.ExportFormats)
+	}
+	if ents, _ := os.ReadDir(out); len(ents) != 2 {
+		t.Fatalf("file esportati: %d", len(ents))
+	}
+	if !strings.Contains(r.m.status, "esportato") {
+		t.Fatalf("stato: %q", r.m.status)
 	}
 }

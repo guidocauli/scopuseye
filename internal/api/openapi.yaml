@@ -103,6 +103,10 @@ components:
         fetched: { type: integer }
         total: { type: integer }
         output_dir: { type: string, description: "cartella di output, relativa alla radice dei dati del server" }
+        export_formats: { type: array, items: { $ref: '#/components/schemas/Format' } }
+    Format:
+      type: string
+      enum: [jsonl, json, csv, tsv, xlsx, bibtex, ris, csljson]
     Estimate:
       type: object
       properties:
@@ -127,6 +131,7 @@ components:
         year_from: { type: integer }
         year_to: { type: integer }
         output_dir: { type: string, description: "cartella di output (full text ed export), relativa alla radice dei dati del server" }
+        export_formats: { type: array, items: { $ref: '#/components/schemas/Format' }, description: "formati scritti nella cartella del job a ogni aggiornamento" }
     TaskReq:
       type: object
       required: [kind]
@@ -237,6 +242,40 @@ paths:
     delete:
       summary: Elimina un job (i documenti restano)
       responses: { '204': { description: eliminato }, '409': { $ref: '#/components/responses/Error' } }
+  /jobs/{id}/export_formats:
+    parameters: [ { $ref: '#/components/parameters/JobId' } ]
+    put:
+      summary: Formati di esportazione automatica del job (lista vuota = nessuna)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [export_formats]
+              additionalProperties: false
+              properties:
+                export_formats: { type: array, items: { $ref: '#/components/schemas/Format' } }
+      responses:
+        '200': { description: "formati impostati" }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /jobs/{id}/export:
+    parameters: [ { $ref: '#/components/parameters/JobId' } ]
+    post:
+      summary: Scrive i risultati del job nella sua cartella sul server (formati indicati o quelli del job)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                formats: { type: array, items: { $ref: '#/components/schemas/Format' } }
+      responses:
+        '200': { description: "file scritti", content: { application/json: { schema: { type: object, properties: { files: { type: array, items: { type: string } } } } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
   /jobs/{id}/output_dir:
     parameters: [ { $ref: '#/components/parameters/JobId' } ]
     put:
@@ -314,7 +353,7 @@ paths:
     get:
       summary: Export in streaming
       parameters:
-        - { name: format, in: query, schema: { type: string, enum: [jsonl, csv, bibtex, ris] } }
+        - { name: format, in: query, schema: { $ref: '#/components/schemas/Format' } }
         - { name: job, in: query, schema: { type: integer } }
         - { name: refs, in: query, schema: { type: boolean } }
       responses: { '200': { description: file } }
