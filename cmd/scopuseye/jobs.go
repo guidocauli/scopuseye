@@ -342,6 +342,9 @@ func cmdEnrich(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if *workers < 1 || *workers > 16 {
+		return errors.New("--workers deve essere tra 1 e 16")
+	}
 	a, err := openApp(*prof, true)
 	if err != nil {
 		return err
@@ -474,7 +477,7 @@ func cmdExport(args []string) error {
 	job := fs.Int64("job", 0, "limita a un job (0 = tutto il database)")
 	format := fs.String("f", "jsonl", "formato, o più formati separati da virgola: "+strings.Join(export.Formats, "|"))
 	out := fs.String("o", "", "file di output; \"-\" = stdout (default: stdout, o la cartella di output del job con --job)")
-	refs := fs.Bool("refs", false, "includi i riferimenti (jsonl)")
+	refs := fs.Bool("refs", false, "includi i riferimenti (jsonl, json, xlsx)")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
@@ -622,6 +625,9 @@ func cmdFetch(ctx context.Context, args []string) error {
 	from, to, err := parseYears(*years)
 	if err != nil {
 		return err
+	}
+	if *workers < 1 || *workers > 16 {
+		return errors.New("--workers deve essere tra 1 e 16")
 	}
 	o := engine.FetchOpts{JobID: *job, MinCited: *minCited, YearFrom: from, YearTo: to, Limit: *limit,
 		Workers: *workers, DryRun: *dry}

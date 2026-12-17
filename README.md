@@ -8,6 +8,8 @@ Client per le API Scopus ed Elsevier, pensato per **estrazioni bibliografiche ma
 
 ---
 
+> **Manuale completo passo passo:** [docs/MANUALE.md](docs/MANUALE.md) (anche in [PDF](docs/scopuseye-manuale.pdf)).
+
 ## Indice
 
 - [Perché](#perché)
@@ -300,6 +302,8 @@ A profile holds `apikey` (from the Elsevier developer portal), an optional `inst
 Environment variables (they override the file): `SCOPUSEYE_APIKEY`, `SCOPUSEYE_INSTTOKEN`, `SCOPUSEYE_BASEURL`, `SCOPUSEYE_UNPAYWALL_EMAIL`, `SCOPUSEYE_CONFIG`, `SCOPUSEYE_DATA`. Data (database and files) lives in `~/.local/share/scopuseye` unless configured otherwise.
 
 ## Quick start
+
+A complete step-by-step manual (Italian) is in [docs/MANUALE.md](docs/MANUALE.md) and as [PDF](docs/scopuseye-manuale.pdf).
 
 ```
 scopuseye search 'TITLE-ABS-KEY(pangenome)' --count-only      # how many results

@@ -178,7 +178,7 @@ func cmdQuota(ctx context.Context, args []string) error {
 		}
 	}
 	found := false
-	for _, api := range []string{scopus.APISearch, scopus.APIAbstract} {
+	for _, api := range []string{scopus.APISearch, scopus.APIAbstract, scopus.APIArticle} {
 		q, ok := a.st.LoadQuota(api)
 		if !ok {
 			fmt.Printf("%-16s nessun dato (usa --refresh o esegui qualche richiesta)\n", api)

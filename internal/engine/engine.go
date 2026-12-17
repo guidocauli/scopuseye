@@ -447,7 +447,7 @@ func (e Estimate) QuotaNote() string {
 // di default; i valori reali si leggono dagli header X-RateLimit-*.
 const (
 	DefaultSearchQuota = 20000
-	DefaultEnrichQuota = 5000
+	DefaultEnrichQuota = 10000 // Abstract Retrieval: 10.000 richieste a settimana (impostazioni predefinite Elsevier)
 )
 
 func MakeEstimate(total int, view string, searchQuota, enrichQuota int) Estimate {
