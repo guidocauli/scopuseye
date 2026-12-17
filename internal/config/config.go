@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -198,11 +200,7 @@ func SaveProfile(name string, p Profile, makeDefault bool) error {
 		tmp.Close()
 		return err
 	}
-	if _, err := tmp.WriteString("# scopuseye - configurazione\n# Questo file contiene segreti: permessi 0600.\n"); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := toml.NewEncoder(tmp).Encode(raw); err != nil {
+	if _, err := tmp.WriteString(Render(raw)); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -210,4 +208,107 @@ func SaveProfile(name string, p Profile, makeDefault bool) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// tq scrive una stringa TOML (basic string) con gli escape necessari.
+func tq(v string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range v {
+		switch {
+		case r == '"':
+			b.WriteString(`\"`)
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, `\u%04X`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// opt scrive "chiave = valore" oppure, se vuoto, la riga commentata d'esempio.
+func opt(b *strings.Builder, key, val, example, comment string) {
+	pad := strings.Repeat(" ", max(1, 14-len(key)))
+	c := ""
+	if comment != "" {
+		c = "   # " + comment
+	}
+	if val != "" {
+		fmt.Fprintf(b, "%s%s= %s%s\n", key, pad, val, c)
+	} else {
+		fmt.Fprintf(b, "# %s%s= %s%s\n", key, pad, example, c)
+	}
+}
+
+// Render produce il file di configurazione commentato (come il modello
+// iniziale), con i valori di c. I commenti scritti a mano non si conservano.
+func Render(c *Config) string {
+	var b strings.Builder
+	b.WriteString("# scopuseye - configurazione\n# Questo file contiene segreti: permessi 0600.\n")
+	b.WriteString("# Le variabili SCOPUSEYE_APIKEY, SCOPUSEYE_INSTTOKEN, SCOPUSEYE_BASEURL,\n# SCOPUSEYE_UNPAYWALL_EMAIL e SCOPUSEYE_DATA prevalgono su questo file.\n\n")
+	opt(&b, "default_profile", qOr(c.DefaultProfile), `"cnr"`, "profilo usato senza -p")
+	opt(&b, "data_dir", qOr(c.DataDir), `"~/.local/share/scopuseye"`, "database e full text")
+	b.WriteString("\n[server]   # scopuseye serve\n")
+	opt(&b, "listen", qOr(c.Server.Listen), `"127.0.0.1:8480"`, "")
+	opt(&b, "tls_cert", qOr(c.Server.TLSCert), `"/etc/ssl/scopuseye.pem"`, "obbligatorio fuori da loopback (o --allow-plain-http)")
+	opt(&b, "tls_key", qOr(c.Server.TLSKey), `"/etc/ssl/scopuseye.key"`, "")
+	if len(c.Server.AllowOrigins) > 0 {
+		var q []string
+		for _, o := range c.Server.AllowOrigins {
+			q = append(q, tq(o))
+		}
+		opt(&b, "allow_origins", "["+strings.Join(q, ", ")+"]", "", "CORS: origini esatte")
+	} else {
+		opt(&b, "allow_origins", "", `["https://frontend.example.org"]`, "CORS: origini esatte")
+	}
+	opt(&b, "output_root", qOr(c.Server.OutputRoot), `"/srv/scopuseye/output"`, "radice delle cartelle di output (default <data_dir>/output)")
+	names := make([]string, 0, len(c.Profiles))
+	for n := range c.Profiles {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		p := c.Profiles[n]
+		key := n
+		if !bareKey(n) {
+			key = tq(n)
+		}
+		fmt.Fprintf(&b, "\n[profiles.%s]\n", key)
+		fmt.Fprintf(&b, "apikey          = %s   # API key dal portale sviluppatori Elsevier\n", tq(p.APIKey))
+		fmt.Fprintf(&b, "insttoken       = %s   # opzionale: fuori dalla rete istituzionale\n", tq(p.InstToken))
+		opt(&b, "base_url", qOr(p.BaseURL), tq(DefaultBaseURL), "")
+		rps := ""
+		if p.RPS > 0 {
+			rps = strconv.FormatFloat(p.RPS, 'f', -1, 64)
+		}
+		opt(&b, "rps", rps, "8", "richieste/secondo (limite Elsevier: 9)")
+		opt(&b, "unpaywall_email", qOr(p.UnpaywallEmail), `"nome@ente.it"`, "contatto richiesto da Unpaywall (full text open access)")
+	}
+	return b.String()
+}
+
+func qOr(v string) string {
+	if v == "" {
+		return ""
+	}
+	return tq(v)
+}
+
+func bareKey(k string) bool {
+	for _, r := range k {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return k != ""
 }

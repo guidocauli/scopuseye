@@ -192,67 +192,112 @@ func (c *Client) pace(ctx context.Context, host string) error {
 }
 
 func (c *Client) get(ctx context.Context, hc *http.Client, u string, accept string, limit int64) ([]byte, http.Header, error) {
+	var buf bytes.Buffer
+	h, err := c.getStream(ctx, hc, u, accept, limit, func(r io.Reader) error {
+		buf.Reset()
+		_, err := buf.ReadFrom(r)
+		return err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return buf.Bytes(), h, nil
+}
+
+type readTracker struct {
+	r   io.Reader
+	n   int64
+	err error
+}
+
+func (t *readTracker) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	t.n += int64(n)
+	if err != nil && err != io.EOF {
+		t.err = err
+	}
+	return n, err
+}
+
+// getStream scarica u passando il corpo di una risposta 200 a sink (che può
+// essere chiamata più volte, una per tentativo, e deve ripartire da zero).
+func (c *Client) getStream(ctx context.Context, hc *http.Client, u string, accept string, limit int64, sink func(io.Reader) error) (http.Header, error) {
 	pu, err := url.Parse(u)
 	if err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
-		return nil, nil, fmt.Errorf("URL non valido: %q", u)
+		return nil, fmt.Errorf("URL non valido: %q", u)
 	}
 	if hc != c.HTTP {
 		if err := c.checkHost(ctx, pu.Host); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
+	tooBig := fmt.Errorf("risposta oltre %d MiB", limit>>20)
 	var last error
 	for attempt := 0; attempt < 4; attempt++ {
 		if err := c.pace(ctx, pu.Host); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		req.Header.Set("User-Agent", version.UserAgent())
 		req.Header.Set("Accept", accept)
 		resp, err := hc.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, nil, ctx.Err()
+				return nil, ctx.Err()
 			}
 			if errors.Is(err, ErrPrivateHost) {
-				return nil, nil, err
+				return nil, err
 			}
 			last = err
 			if err := sleep(ctx, c.backoff(attempt, "")); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			continue
 		}
-		body, rerr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-		resp.Body.Close()
-		switch {
-		case resp.StatusCode == http.StatusOK:
-			if rerr != nil {
-				last = rerr
+		if resp.StatusCode == http.StatusOK {
+			if resp.ContentLength > limit {
+				resp.Body.Close()
+				return nil, tooBig
+			}
+			tr := &readTracker{r: io.LimitReader(resp.Body, limit+1)}
+			serr := sink(tr)
+			resp.Body.Close()
+			switch {
+			case tr.n > limit:
+				return nil, tooBig
+			case serr == nil:
+				return resp.Header, nil
+			case tr.err != nil:
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				last = tr.err
 				if err := sleep(ctx, c.backoff(attempt, "")); err != nil {
-					return nil, nil, err
+					return nil, err
 				}
 				continue
+			default:
+				return nil, serr
 			}
-			if int64(len(body)) > limit {
-				return nil, nil, fmt.Errorf("risposta oltre %d MiB", limit>>20)
-			}
-			return body, resp.Header, nil
+		}
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		switch {
 		case resp.StatusCode == http.StatusNotFound:
-			return nil, nil, ErrNotFound
+			return nil, ErrNotFound
 		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 			last = fmt.Errorf("HTTP %d da %s", resp.StatusCode, pu.Host)
 			if err := sleep(ctx, c.backoff(attempt, resp.Header.Get("Retry-After"))); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 		default:
-			return nil, nil, fmt.Errorf("HTTP %d da %s", resp.StatusCode, pu.Host)
+			return nil, fmt.Errorf("HTTP %d da %s", resp.StatusCode, pu.Host)
 		}
 	}
-	return nil, nil, fmt.Errorf("dopo 4 tentativi: %w", last)
+	return nil, fmt.Errorf("dopo 4 tentativi: %w", last)
 }
 
 func (c *Client) backoff(attempt int, retryAfter string) time.Duration {
@@ -335,6 +380,13 @@ func IsPDF(b []byte) bool {
 		n = 1024
 	}
 	return bytes.Contains(b[:n], []byte("%PDF-"))
+}
+
+// DownloadPDFTo scarica un PDF in streaming verso sink (vedi getStream); la
+// verifica del formato spetta a chi scrive.
+func (c *Client) DownloadPDFTo(ctx context.Context, u string, sink func(io.Reader) error) error {
+	_, err := c.getStream(ctx, c.pdfClient(), u, "application/pdf,*/*;q=0.5", MaxPDF, sink)
+	return err
 }
 
 // DownloadPDF scarica un PDF verificandone la firma.

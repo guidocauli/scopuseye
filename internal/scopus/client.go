@@ -3,6 +3,7 @@
 package scopus
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -203,8 +204,45 @@ func (c *Client) get(ctx context.Context, api, path string, params url.Values) (
 // MaxBody è la dimensione massima accettata per una risposta (default 256 MiB).
 const MaxBody = 256 << 20
 
-// do è get con Accept configurabile (es. application/pdf, text/xml).
+// do è get con Accept configurabile: il corpo (fino a MaxBody) in memoria.
 func (c *Client) do(ctx context.Context, api, path string, params url.Values, accept string) ([]byte, error) {
+	var buf bytes.Buffer
+	err := c.doStream(ctx, api, path, params, accept, func(r io.Reader) error {
+		buf.Reset() // nuovo tentativo: si riparte da zero
+		_, err := buf.ReadFrom(r)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// readTracker conta i byte letti e ricorda gli errori di lettura (rete), per
+// distinguerli da quelli di chi consuma il flusso (es. disco pieno).
+type readTracker struct {
+	r   io.Reader
+	n   int64
+	err error
+}
+
+func (t *readTracker) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	t.n += int64(n)
+	if err != nil && err != io.EOF {
+		t.err = err
+	}
+	return n, err
+}
+
+// ErrTooLarge: risposta oltre MaxBody.
+var ErrTooLarge = fmt.Errorf("risposta oltre %d MiB: scartata", MaxBody>>20)
+
+// doStream esegue una GET autenticata (rate limit, quota, retry) e passa il
+// corpo di una risposta 200 a sink, senza tenerlo in memoria. sink può essere
+// chiamata più volte (un tentativo per volta): deve ripartire da zero. Un
+// errore di lettura dalla rete viene ritentato; un errore di sink no.
+func (c *Client) doStream(ctx context.Context, api, path string, params url.Values, accept string, sink func(io.Reader) error) error {
 	u := c.BaseURL + path
 	if len(params) > 0 {
 		u += "?" + params.Encode()
@@ -212,14 +250,14 @@ func (c *Client) do(ctx context.Context, api, path string, params url.Values, ac
 	var lastErr error
 	for attempt := 0; attempt <= c.MaxRetries; attempt++ {
 		if q, ok := c.quota(api); ok && q.Remaining <= 0 && q.Reset.After(time.Now()) {
-			return nil, &QuotaError{API: api, Reset: q.Reset}
+			return &QuotaError{API: api, Reset: q.Reset}
 		}
 		if err := c.wait(ctx); err != nil {
-			return nil, err
+			return err
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		req.Header.Set("X-ELS-APIKey", c.APIKey)
 		if c.InstToken != "" {
@@ -231,32 +269,44 @@ func (c *Client) do(ctx context.Context, api, path string, params url.Values, ac
 		resp, err := c.HTTP.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return ctx.Err()
 			}
 			lastErr = err
 			if err := c.sleep(ctx, c.backoff(attempt, "")); err != nil {
-				return nil, err
+				return err
 			}
 			continue
 		}
-		body, rerr := io.ReadAll(io.LimitReader(resp.Body, MaxBody+1))
-		if rerr == nil && len(body) > MaxBody {
-			resp.Body.Close()
-			return nil, fmt.Errorf("risposta oltre %d MiB: scartata", MaxBody>>20)
-		}
-		resp.Body.Close()
 		q, haveQ := c.updateFromHeaders(api, resp.Header)
-
-		switch {
-		case resp.StatusCode == http.StatusOK:
-			if rerr != nil {
-				lastErr = rerr
+		if resp.StatusCode == http.StatusOK {
+			if resp.ContentLength > MaxBody {
+				resp.Body.Close()
+				return ErrTooLarge
+			}
+			tr := &readTracker{r: io.LimitReader(resp.Body, MaxBody+1)}
+			serr := sink(tr)
+			resp.Body.Close()
+			switch {
+			case tr.n > MaxBody:
+				return ErrTooLarge
+			case serr == nil:
+				return nil
+			case tr.err != nil: // interruzione di rete a metà: nuovo tentativo
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				lastErr = tr.err
 				if err := c.sleep(ctx, c.backoff(attempt, "")); err != nil {
-					return nil, err
+					return err
 				}
 				continue
+			default:
+				return serr
 			}
-			return body, nil
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		switch {
 		case resp.StatusCode == http.StatusTooManyRequests:
 			status := resp.Header.Get("X-ELS-Status")
 			exhausted := strings.Contains(strings.ToUpper(status), "QUOTA") || (haveQ && q.Remaining <= 0)
@@ -270,30 +320,30 @@ func (c *Client) do(ctx context.Context, api, path string, params url.Values, ac
 					}
 				}
 				c.setQuota(QuotaState{API: api, Limit: q.Limit, Remaining: 0, Reset: reset, Updated: time.Now()})
-				return nil, &QuotaError{API: api, Reset: reset}
+				return &QuotaError{API: api, Reset: reset}
 			}
 			lastErr = &HTTPError{Status: 429, Body: string(body), Hint: "throttling"}
 			if err := c.sleep(ctx, c.backoff(attempt, resp.Header.Get("Retry-After"))); err != nil {
-				return nil, err
+				return err
 			}
 		case resp.StatusCode >= 500:
 			lastErr = &HTTPError{Status: resp.StatusCode, Body: string(body)}
 			if err := c.sleep(ctx, c.backoff(attempt, resp.Header.Get("Retry-After"))); err != nil {
-				return nil, err
+				return err
 			}
 		case resp.StatusCode == http.StatusNotFound:
-			return nil, ErrNotFound
+			return ErrNotFound
 		case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-			return nil, &HTTPError{Status: resp.StatusCode, Body: string(body),
+			return &HTTPError{Status: resp.StatusCode, Body: string(body),
 				Hint: "verifica API key; fuori dalla rete istituzionale serve l'insttoken o la VPN; l'API potrebbe non essere inclusa nell'abbonamento"}
 		default:
-			return nil, &HTTPError{Status: resp.StatusCode, Body: string(body)}
+			return &HTTPError{Status: resp.StatusCode, Body: string(body)}
 		}
 	}
 	if lastErr == nil {
 		lastErr = errors.New("troppi tentativi")
 	}
-	return nil, fmt.Errorf("dopo %d tentativi: %w", c.MaxRetries+1, lastErr)
+	return fmt.Errorf("dopo %d tentativi: %w", c.MaxRetries+1, lastErr)
 }
 
 func (c *Client) backoff(attempt int, retryAfter string) time.Duration {

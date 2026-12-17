@@ -172,7 +172,14 @@ func (t *searchTab) estimate() {
 				return
 			}
 			t.info.SetText(fmt.Sprintf("%d risultati. Ricerca: %d chiamate (~%.1f settimane di quota, %d/settimana). Arricchimento: %d chiamate (~%.1f settimane, %d/settimana).",
-				e.Total, e.SearchCalls, e.SearchWeeks, e.SearchQuotaWeek, e.EnrichCalls, e.EnrichWeeks, e.EnrichQuotaWeek))
+				e.Total, e.SearchCalls, e.SearchWeeks, e.SearchQuotaWeek, e.EnrichCalls, e.EnrichWeeks, e.EnrichQuotaWeek) + noteSuffix(e.QuotaNote()))
 		}
 	})
+}
+
+func noteSuffix(n string) string {
+	if n == "" {
+		return ""
+	}
+	return " Nota: " + n + "."
 }

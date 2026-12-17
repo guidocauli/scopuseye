@@ -399,7 +399,7 @@ func (a *App) newJobDialog(query string) {
 					return
 				}
 				est.SetText(fmt.Sprintf("%d risultati. Ricerca: %d chiamate (~%.1f settimane di quota). Arricchimento: %d chiamate (~%.1f settimane).",
-					e.Total, e.SearchCalls, e.SearchWeeks, e.EnrichCalls, e.EnrichWeeks))
+					e.Total, e.SearchCalls, e.SearchWeeks, e.EnrichCalls, e.EnrichWeeks) + noteSuffix(e.QuotaNote()))
 			}
 		})
 	})

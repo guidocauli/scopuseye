@@ -373,6 +373,8 @@ func (a *App) showDoc(d *service.DocDetail) {
 			n = append(n, x.Name)
 		}
 		fmt.Fprintf(&b, "\nAutori: %s\n", strings.Join(n, "; "))
+	} else if doc.Creator != "" {
+		fmt.Fprintf(&b, "\nAutore principale: %s (l'elenco completo arriva con l'arricchimento o con la vista COMPLETE)\n", doc.Creator)
 	}
 	if len(doc.Affils) > 0 {
 		var n []string

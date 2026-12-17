@@ -51,6 +51,7 @@ Server API (REST + SSE, OpenAPI)
   token add|list|rm     gestisce i token API (--name, --scope ro|rw); il valore si mostra una sola volta
 
 Configurazione
+  selftest              verifica le API reali con poche chiamate (--query, --doi, --save DIR)
   config init|path|show
   version
 
@@ -88,6 +89,8 @@ func main() {
 		err = cmdShow(ctx, args)
 	case "export":
 		err = cmdExport(args)
+	case "selftest":
+		err = cmdSelftest(ctx, args)
 	case "tui":
 		err = cmdTUI(ctx, args)
 	case "serve":

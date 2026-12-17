@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/guidocauli/scopuseye/internal/engine"
@@ -36,6 +37,25 @@ type Service struct {
 	OutputRoot string
 
 	tasks *taskMgr
+	cmu   sync.RWMutex // protegge Client e OA quando vengono sostituiti a caldo
+}
+
+// clients restituisce i client correnti (sostituibili con SetClients).
+func (s *Service) clients() (*scopus.Client, *oa.Client) {
+	s.cmu.RLock()
+	defer s.cmu.RUnlock()
+	return s.Client, s.OA
+}
+
+// Clients restituisce i client correnti (es. per la verifica delle API).
+func (s *Service) Clients() (*scopus.Client, *oa.Client) { return s.clients() }
+
+// SetClients sostituisce i client (es. dopo aver cambiato API key o profilo
+// dalla GUI) senza riavviare: i task già in corso finiscono con i vecchi.
+func (s *Service) SetClients(c *scopus.Client, o *oa.Client) {
+	s.cmu.Lock()
+	s.Client, s.OA = c, o
+	s.cmu.Unlock()
 }
 
 func New(st *store.Store, c *scopus.Client, o *oa.Client, filesDir string) *Service {
@@ -61,8 +81,8 @@ func (s *Service) Quota(context.Context) ([]QuotaInfo, error) {
 }
 
 func (s *Service) ForgetQuota(context.Context) error {
-	if s.Client != nil {
-		s.Client.ForgetQuota()
+	if c, _ := s.clients(); c != nil {
+		c.ForgetQuota()
 	}
 	return s.Store.ForgetQuota()
 }
@@ -84,7 +104,8 @@ func normView(v string) (string, error) {
 }
 
 func (s *Service) Search(ctx context.Context, r SearchReq) (*SearchResult, error) {
-	if s.Client == nil {
+	cl, _ := s.clients()
+	if cl == nil {
 		return nil, ErrNoClient
 	}
 	if strings.TrimSpace(r.Query) == "" {
@@ -98,7 +119,7 @@ func (s *Service) Search(ctx context.Context, r SearchReq) (*SearchResult, error
 		return nil, invalid("limit deve essere tra 0 e %d", maxSearchLimit)
 	}
 	if r.CountOnly {
-		p, _, err := s.Client.Search(ctx, scopus.SearchParams{Query: r.Query, View: "STANDARD", Count: 1})
+		p, _, err := cl.Search(ctx, scopus.SearchParams{Query: r.Query, View: "STANDARD", Count: 1})
 		if err != nil {
 			return nil, err
 		}
@@ -112,7 +133,7 @@ func (s *Service) Search(ctx context.Context, r SearchReq) (*SearchResult, error
 	cursor := "*"
 	for len(res.Docs) < limit {
 		want := min(scopus.PageSize(view, 0), limit-len(res.Docs))
-		p, _, err := s.Client.Search(ctx, scopus.SearchParams{Query: r.Query, View: view, Count: want, Cursor: cursor, Sort: r.Sort})
+		p, _, err := cl.Search(ctx, scopus.SearchParams{Query: r.Query, View: view, Count: want, Cursor: cursor, Sort: r.Sort})
 		if err != nil {
 			return nil, err
 		}
@@ -130,7 +151,8 @@ func (s *Service) Search(ctx context.Context, r SearchReq) (*SearchResult, error
 }
 
 func (s *Service) Estimate(ctx context.Context, r EstimateReq) (*engine.Estimate, error) {
-	if s.Client == nil {
+	cl, _ := s.clients()
+	if cl == nil {
 		return nil, ErrNoClient
 	}
 	if strings.TrimSpace(r.Query) == "" {
@@ -140,12 +162,12 @@ func (s *Service) Estimate(ctx context.Context, r EstimateReq) (*engine.Estimate
 	if err != nil {
 		return nil, err
 	}
-	p, _, err := s.Client.Search(ctx, scopus.SearchParams{Query: r.Query, View: "STANDARD", Count: 1})
+	p, _, err := cl.Search(ctx, scopus.SearchParams{Query: r.Query, View: "STANDARD", Count: 1})
 	if err != nil {
 		return nil, err
 	}
 	lim := func(api string) int {
-		if q, ok := s.Client.QuotaState(api); ok {
+		if q, ok := cl.QuotaState(api); ok {
 			return q.Limit
 		}
 		return 0

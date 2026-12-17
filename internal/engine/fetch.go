@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -102,37 +104,104 @@ func validBody(f string, b []byte) bool {
 	return strings.HasPrefix(t, "<")
 }
 
-// savePath scrive atomicamente il file e ne calcola l'hash.
-func (e *Engine) savePath(base string, year int, doi, f string, data []byte) (path, sum string, err error) {
+// diskError: errore di scrittura locale (disco pieno, permessi): riguarda
+// tutto il download, non il singolo documento.
+type diskError struct{ err error }
+
+func (d *diskError) Error() string { return "scrittura su disco: " + d.err.Error() }
+func (d *diskError) Unwrap() error { return d.err }
+
+// fileSink riceve un download in streaming: scrive un file temporaneo nella
+// cartella di destinazione, calcola lo SHA-256 e tiene i primi byte per il
+// controllo del formato. La memoria usata non dipende dalla dimensione.
+type fileSink struct {
+	dir  string
+	f    *os.File
+	h    hash.Hash
+	n    int64
+	head []byte
+}
+
+const headLen = 1024
+
+func newFileSink(base string, year int) *fileSink {
 	sub := "nd"
 	if year > 0 {
 		sub = strconv.Itoa(year)
 	}
-	dir := filepath.Join(base, sub)
-	if err = os.MkdirAll(dir, 0o750); err != nil {
-		return
+	return &fileSink{dir: filepath.Join(base, sub), h: sha256.New()}
+}
+
+type headWriter struct{ s *fileSink }
+
+func (w headWriter) Write(p []byte) (int, error) {
+	if room := headLen - len(w.s.head); room > 0 {
+		w.s.head = append(w.s.head, p[:min(room, len(p))]...)
 	}
-	path = filepath.Join(dir, FileName(doi)+"."+f)
-	tmp, err := os.CreateTemp(dir, ".part-*")
+	return len(p), nil
+}
+
+// write è il sink: ogni chiamata (un tentativo) riparte da un file vuoto.
+func (s *fileSink) write(r io.Reader) error {
+	if s.f == nil {
+		if err := os.MkdirAll(s.dir, 0o750); err != nil {
+			return &diskError{err}
+		}
+		f, err := os.CreateTemp(s.dir, ".part-*")
+		if err != nil {
+			return &diskError{err}
+		}
+		s.f = f
+	} else {
+		if err := s.f.Truncate(0); err != nil {
+			return &diskError{err}
+		}
+		if _, err := s.f.Seek(0, io.SeekStart); err != nil {
+			return &diskError{err}
+		}
+	}
+	s.h.Reset()
+	s.head, s.n = s.head[:0], 0
+	n, err := io.Copy(io.MultiWriter(writerOnly{s.f}, s.h, headWriter{s}), r)
+	s.n = n
+	return err
+}
+
+// writerOnly distingue gli errori di scrittura del file da quelli di lettura.
+type writerOnly struct{ f *os.File }
+
+func (w writerOnly) Write(p []byte) (int, error) {
+	n, err := w.f.Write(p)
 	if err != nil {
-		return
+		return n, &diskError{err}
 	}
-	defer os.Remove(tmp.Name())
-	if _, err = tmp.Write(data); err != nil {
-		tmp.Close()
-		return
+	return n, nil
+}
+
+// commit chiude e rinomina il file temporaneo nel nome definitivo.
+func (s *fileSink) commit(doi, f string) (path, sum string, err error) {
+	if err = s.f.Close(); err != nil {
+		return "", "", &diskError{err}
 	}
-	if err = tmp.Close(); err != nil {
-		return
+	if err = os.Chmod(s.f.Name(), 0o640); err != nil {
+		return "", "", &diskError{err}
 	}
-	if err = os.Chmod(tmp.Name(), 0o640); err != nil {
-		return
+	path = filepath.Join(s.dir, FileName(doi)+"."+f)
+	if err = os.Rename(s.f.Name(), path); err != nil {
+		return "", "", &diskError{err}
 	}
-	if err = os.Rename(tmp.Name(), path); err != nil {
-		return
+	s.f = nil
+	return path, hex.EncodeToString(s.h.Sum(nil)), nil
+}
+
+// discard elimina l'eventuale file temporaneo.
+func (s *fileSink) discard() {
+	if s.f != nil {
+		s.f.Close()
+		os.Remove(s.f.Name())
+		s.f = nil
+		os.Remove(s.dir) // solo se è rimasta vuota
 	}
-	h := sha256.Sum256(data)
-	return path, hex.EncodeToString(h[:]), nil
 }
 
 // fetchFormat prova le fonti in ordine (Elsevier, poi OA) per un formato.
@@ -147,21 +216,26 @@ func (e *Engine) fetchFormat(ctx context.Context, t store.FetchTarget, f string,
 	denied := false
 	var notes []string
 
-	finish := func(data []byte, source, detail string) (store.FileRec, error) {
-		p, sum, err := e.savePath(base, t.Year, t.DOI, f, data)
+	sink := newFileSink(base, t.Year)
+	defer sink.discard()
+	finish := func(source, detail string) (store.FileRec, error) {
+		p, sum, err := sink.commit(t.DOI, f)
 		if err != nil {
 			return rec, err
 		}
-		rec.Status, rec.Source, rec.Detail, rec.Path, rec.SHA256, rec.Size = store.FileOK, source, detail, p, sum, int64(len(data))
+		rec.Status, rec.Source, rec.Detail, rec.Path, rec.SHA256, rec.Size = store.FileOK, source, detail, p, sum, sink.n
 		return rec, nil
 	}
+	var de *diskError
 
 	if o.Elsevier && elsevierDOI(t.DOI) {
-		data, err := e.Client.Article(ctx, t.DOI, acceptFor(f))
+		err := e.Client.ArticleTo(ctx, t.DOI, acceptFor(f), sink.write)
 		var he *scopus.HTTPError
 		switch {
-		case err == nil && validBody(f, data):
-			return finish(data, "elsevier", "")
+		case errors.As(err, &de):
+			return rec, err
+		case err == nil && validBody(f, sink.head):
+			return finish("elsevier", "")
 		case err == nil:
 			denied = true
 			notes = append(notes, "elsevier: risposta non "+f+" (probabile solo abstract)")
@@ -199,9 +273,15 @@ func (e *Engine) fetchFormat(ctx context.Context, t store.FetchTarget, f string,
 				if i >= 3 {
 					break
 				}
-				data, derr := e.OA.DownloadPDF(ctx, l.PDFURL)
+				derr := e.OA.DownloadPDFTo(ctx, l.PDFURL, sink.write)
+				if errors.As(derr, &de) {
+					return rec, derr
+				}
+				if derr == nil && !oa.IsPDF(sink.head) {
+					derr = oa.ErrNotPDF
+				}
 				if derr == nil {
-					return finish(data, "unpaywall", strings.TrimSpace(l.License+" "+l.Version))
+					return finish("unpaywall", strings.TrimSpace(l.License+" "+l.Version))
 				}
 				if ctx.Err() != nil {
 					return rec, ctx.Err()

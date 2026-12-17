@@ -77,3 +77,32 @@ func TestEnvDataDirAndUnknownProfile(t *testing.T) {
 		t.Fatalf("profilo predefinito: %v", err)
 	}
 }
+
+// Il file salvato resta commentato e si rilegge identico, anche con valori
+// che richiedono escape e nomi di profilo non semplici.
+func TestRenderRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SCOPUSEYE_CONFIG", filepath.Join(dir, "c.toml"))
+	t.Setenv("SCOPUSEYE_DATA", "")
+	t.Setenv("SCOPUSEYE_APIKEY", "")
+	p := Profile{APIKey: `k"e\y`, InstToken: "t\tok", RPS: 7.5, UnpaywallEmail: "a@b.it", BaseURL: "https://x.example/api"}
+	if err := SaveProfile("cnr bari", p, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveProfile("altro", Profile{APIKey: "K2"}, false); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(Path())
+	for _, want := range []string{"# scopuseye - configurazione", "[server]", "# output_root", "limite Elsevier: 9", `[profiles."cnr bari"]`, "[profiles.altro]"} {
+		if !contains(string(b), want) {
+			t.Errorf("manca %q nel file:\n%s", want, b)
+		}
+	}
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("il file salvato non si rilegge: %v\n%s", err, b)
+	}
+	if c.Profiles["cnr bari"] != p || c.DefaultProfile != "cnr bari" || c.Profiles["altro"].APIKey != "K2" {
+		t.Fatalf("valori dopo la rilettura: %+v", c)
+	}
+}

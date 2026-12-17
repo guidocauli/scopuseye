@@ -488,6 +488,13 @@ func TestSettingsAndTokensLocal(t *testing.T) {
 	if err != nil || c.Profiles["cnr"].APIKey != "CHIAVE" || c.Profiles["cnr"].RPS != 5 || c.DefaultProfile != "cnr" {
 		t.Fatalf("config salvata male: %+v %v", c, err)
 	}
+	// applicate subito: il servizio usa il nuovo client
+	if cl, _ := r.svc.Client, 0; cl == nil || cl.APIKey != "CHIAVE" || cl.InstToken != "TOK" {
+		t.Fatalf("impostazioni non applicate senza riavvio: %+v", cl)
+	}
+	if !strings.Contains(r.a.bar.Text, "applicate") {
+		t.Fatalf("barra di stato: %q", r.a.bar.Text)
+	}
 	if st, _ := os.Stat(config.Path()); st.Mode().Perm() != 0o600 {
 		t.Fatalf("permessi %v", st.Mode().Perm())
 	}
@@ -673,5 +680,24 @@ func TestJobOutputDirGUI(t *testing.T) {
 	r.a.jobs.refresh()
 	if r.a.jobs.jobs[0].OutputDir != out2 {
 		t.Fatalf("cambio cartella: %q", r.a.jobs.jobs[0].OutputDir)
+	}
+}
+
+func TestSelftestFromGUI(t *testing.T) {
+	r := newRig(t, 10)
+	r.mock.SearchLimit, r.mock.AbsLimit = 1000, 1000
+	r.a.runSelftest()
+	m := r.lastModal()
+	var txt string
+	for _, o := range objs(m.W.Content()) {
+		if l, ok := o.(*widget.Label); ok {
+			txt += l.Text
+		}
+	}
+	if !strings.Contains(txt, "OK — Scopus Search") || !strings.Contains(txt, "Abstract Retrieval") || strings.Contains(txt, "ERRORE") {
+		t.Fatalf("esito della verifica: %q", txt)
+	}
+	if !strings.Contains(r.a.bar.Text, "Verifica completata") {
+		t.Fatalf("barra: %q", r.a.bar.Text)
 	}
 }

@@ -39,7 +39,7 @@ func (a *App) openSettings() {
 	mail.SetText(pr.UnpaywallEmail)
 	def := widget.NewCheck("Usa come profilo predefinito", nil)
 	def.SetChecked(true)
-	note := widget.NewLabel("File: " + config.Path() + "\nIl salvataggio riscrive il file (permessi 0600) senza i commenti del modello. Le modifiche valgono al prossimo avvio.")
+	note := widget.NewLabel("File: " + config.Path() + "\nLe modifiche valgono subito; i task già in corso finiscono con le impostazioni precedenti. Il file resta commentato (permessi 0600); eventuali commenti scritti a mano non si conservano.")
 	note.Wrapping = fyne.TextWrapWord
 	note.Selectable = true
 
@@ -56,12 +56,21 @@ func (a *App) openSettings() {
 			}
 			p.RPS = v
 		}
-		if err := config.SaveProfile(strings.TrimSpace(name.Text), p, def.Checked); err != nil {
+		prof := strings.TrimSpace(name.Text)
+		if err := config.SaveProfile(prof, p, def.Checked); err != nil {
 			a.showErrorIn(m.W, err)
 			return
 		}
 		m.Hide()
-		a.showInfo("Impostazioni", "Impostazioni salvate. Riavvia l'applicazione per applicarle.")
+		warn, err := a.Op.Reload(prof)
+		switch {
+		case err != nil:
+			a.showError(err)
+		case warn != "":
+			a.setStatus("Impostazioni salvate. Sola consultazione: " + warn)
+		default:
+			a.setStatus("Impostazioni salvate e applicate (profilo " + prof + ")")
+		}
 	})
 	bSave.Importance = widget.HighImportance
 	form := widget.NewForm(

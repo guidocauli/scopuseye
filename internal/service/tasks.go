@@ -203,7 +203,8 @@ func (s *Service) validateTask(r *TaskReq) error {
 	}
 	// senza API key si possono solo consultare i dati locali; il download
 	// del solo open access non usa le API Elsevier.
-	if s.Client == nil {
+	cl, oac := s.clients()
+	if cl == nil {
 		oaOnly := r.Kind == TaskFetch && len(r.Sources) > 0
 		for _, x := range r.Sources {
 			oaOnly = oaOnly && x == "oa"
@@ -211,7 +212,7 @@ func (s *Service) validateTask(r *TaskReq) error {
 		if !oaOnly {
 			return ErrNoClient
 		}
-		if s.OA == nil {
+		if oac == nil {
 			return invalid("la fonte open access richiede unpaywall_email nel profilo")
 		}
 	}
@@ -255,7 +256,8 @@ func (s *Service) safeRun(ctx context.Context, t *task, r TaskReq) (summary stri
 }
 
 func (s *Service) engineFor(t *task, wait bool) *engine.Engine {
-	return &engine.Engine{Client: s.Client, Store: s.Store, Log: t.logf, Wait: wait, OA: s.OA, FilesDir: s.FilesDir}
+	cl, oac := s.clients()
+	return &engine.Engine{Client: cl, Store: s.Store, Log: t.logf, Wait: wait, OA: oac, FilesDir: s.FilesDir}
 }
 
 func (s *Service) runTask(ctx context.Context, t *task, r TaskReq) (string, error) {

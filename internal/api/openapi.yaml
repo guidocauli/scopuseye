@@ -113,6 +113,8 @@ components:
         enrich_weeks: { type: number }
         search_quota_week: { type: integer }
         enrich_quota_week: { type: integer }
+        search_quota_known: { type: boolean, description: "quota letta dagli header di Elsevier (altrimenti valore tipico)" }
+        enrich_quota_known: { type: boolean }
     NewJob:
       type: object
       required: [query]

@@ -6,7 +6,9 @@
 package ui
 
 import (
+	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/guidocauli/scopuseye/internal/boot"
+	"github.com/guidocauli/scopuseye/internal/selftest"
 	"github.com/guidocauli/scopuseye/internal/service"
 	"github.com/guidocauli/scopuseye/internal/version"
 )
@@ -163,6 +166,7 @@ func (a *App) mainMenu() *fyne.MainMenu {
 	)
 	help := fyne.NewMenu("Aiuto",
 		fyne.NewMenuItem("Guida rapida", func() { a.showInfo("Guida rapida", guide) }),
+		fyne.NewMenuItem("Verifica le API Elsevier…", func() { a.runSelftest() }),
 		fyne.NewMenuItem("Informazioni", func() {
 			a.showInfo("Informazioni", fmt.Sprintf("%s\n\nClient per le API Scopus ed Elsevier: ricerche massive riprendibili, abstract, riferimenti e full text.\n\nModalità: %s", version.Banner(), a.Op.Describe()))
 		}),
@@ -186,4 +190,30 @@ func (a *App) defaultOutputHint() string {
 		return a.Op.Cfg.FilesDir()
 	}
 	return "sul server"
+}
+
+// runSelftest verifica le API reali con poche chiamate (solo in locale).
+func (a *App) runSelftest() {
+	if a.Op.Local == nil {
+		a.showInfo("Verifica le API", "Con un server remoto la verifica si esegue sul server: scopuseye selftest.")
+		return
+	}
+	cl, oac := a.Op.Local.Clients()
+	a.setStatus("Verifica delle API Elsevier in corso (circa 4 chiamate)…")
+	a.bg(func() func() {
+		steps := selftest.Run(context.Background(), cl, oac, selftest.Opts{}, nil)
+		return func() {
+			labels := map[string]string{selftest.OK: "OK", selftest.Warn: "ATTENZIONE", selftest.Fail: "ERRORE", selftest.Skip: "SALTATO"}
+			var b strings.Builder
+			for _, s := range steps {
+				fmt.Fprintf(&b, "%s — %s\n%s\n\n", labels[s.Status], s.Name, s.Detail)
+			}
+			if selftest.Failed(steps) {
+				a.setStatus("Verifica non superata")
+			} else {
+				a.setStatus("Verifica completata")
+			}
+			a.showInfo("Verifica le API Elsevier", strings.TrimSpace(b.String()))
+		}
+	})
 }

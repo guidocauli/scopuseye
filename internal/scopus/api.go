@@ -2,6 +2,7 @@ package scopus
 
 import (
 	"context"
+	"io"
 	"net/url"
 	"strconv"
 	"strings"
@@ -101,9 +102,18 @@ const APIArticle = "sd_article"
 // oppure text/xml. 401/403 (HTTPError) = nessun entitlement; ErrNotFound =
 // non presente su ScienceDirect.
 func (c *Client) Article(ctx context.Context, doi, accept string) ([]byte, error) {
+	return c.do(ctx, APIArticle, "/content/article/doi/"+EscapeDOI(doi), articleParams(accept), accept)
+}
+
+// ArticleTo è Article in streaming: il contenuto va a sink (vedi doStream).
+func (c *Client) ArticleTo(ctx context.Context, doi, accept string, sink func(io.Reader) error) error {
+	return c.doStream(ctx, APIArticle, "/content/article/doi/"+EscapeDOI(doi), articleParams(accept), accept, sink)
+}
+
+func articleParams(accept string) url.Values {
 	v := url.Values{}
 	if strings.Contains(accept, "xml") {
 		v.Set("view", "FULL")
 	}
-	return c.do(ctx, APIArticle, "/content/article/doi/"+EscapeDOI(doi), v, accept)
+	return v
 }

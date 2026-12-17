@@ -143,6 +143,9 @@ func cmdEstimate(ctx context.Context, args []string) error {
 	fmt.Printf("risultati:        %d\n", e.Total)
 	fmt.Printf("elenco (%s):  ~%d chiamate  = %.2f settimane di quota Search (%d/sett.)\n", v, e.SearchCalls, e.SearchWeeks, e.SearchQuotaWeek)
 	fmt.Printf("arricchimento:    ~%d chiamate  = %.1f settimane di quota Abstract (%d/sett.)\n", e.EnrichCalls, e.EnrichWeeks, e.EnrichQuotaWeek)
+	if n := e.QuotaNote(); n != "" {
+		fmt.Println("nota:", n)
+	}
 	fmt.Println("(le quote reali si leggono dagli header; `scopuseye quota --refresh`)")
 	if e.EnrichWeeks > 1 {
 		fmt.Println("suggerimento: arricchire solo i documenti prioritari (enrich --min-cited N / --years A-B / --limit N)")

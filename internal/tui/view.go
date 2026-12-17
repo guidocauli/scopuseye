@@ -323,6 +323,8 @@ func (m *Model) docDetailView() string {
 			a = append(a, x.Name)
 		}
 		wrap("Autori: " + strings.Join(a, "; "))
+	} else if doc.Creator != "" {
+		wrap("Autore principale: " + doc.Creator + " (l'elenco completo arriva con l'arricchimento o con la vista COMPLETE)")
 	}
 	if len(doc.Keywords) > 0 {
 		wrap("Parole chiave: " + strings.Join(doc.Keywords, "; "))

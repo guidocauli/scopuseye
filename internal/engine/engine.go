@@ -421,6 +421,23 @@ type Estimate struct {
 	EnrichWeeks     float64 `json:"enrich_weeks"`
 	SearchQuotaWeek int     `json:"search_quota_week"`
 	EnrichQuotaWeek int     `json:"enrich_quota_week"`
+	// ...Known: la quota viene dagli header reali di Elsevier (altrimenti è
+	// il valore tipico delle API key di default).
+	SearchQuotaKnown bool `json:"search_quota_known"`
+	EnrichQuotaKnown bool `json:"enrich_quota_known"`
+}
+
+// QuotaNote spiega, se serve, che le quote sono valori tipici.
+func (e Estimate) QuotaNote() string {
+	switch {
+	case e.SearchQuotaKnown && e.EnrichQuotaKnown:
+		return ""
+	case e.SearchQuotaKnown:
+		return "quota Abstract: valore tipico, letto da Elsevier solo dopo il primo arricchimento"
+	case e.EnrichQuotaKnown:
+		return "quota Search: valore tipico"
+	}
+	return "quote: valori tipici delle API key di default, non ancora lette da Elsevier"
 }
 
 // DefaultSearchQuota e DefaultEnrichQuota sono i valori tipici delle API key
@@ -431,6 +448,7 @@ const (
 )
 
 func MakeEstimate(total int, view string, searchQuota, enrichQuota int) Estimate {
+	known := [2]bool{searchQuota > 0, enrichQuota > 0}
 	if searchQuota <= 0 {
 		searchQuota = DefaultSearchQuota
 	}
@@ -438,7 +456,8 @@ func MakeEstimate(total int, view string, searchQuota, enrichQuota int) Estimate
 		enrichQuota = DefaultEnrichQuota
 	}
 	ps := scopus.PageSize(view, 0)
-	e := Estimate{Total: total, SearchQuotaWeek: searchQuota, EnrichQuotaWeek: enrichQuota}
+	e := Estimate{Total: total, SearchQuotaWeek: searchQuota, EnrichQuotaWeek: enrichQuota,
+		SearchQuotaKnown: known[0], EnrichQuotaKnown: known[1]}
 	e.SearchCalls = (total + ps - 1) / ps
 	e.EnrichCalls = total
 	e.SearchWeeks = float64(e.SearchCalls) / float64(searchQuota)

@@ -37,21 +37,40 @@ func OpenLocal(profile string) (*Opened, error) {
 	if err != nil {
 		return nil, err
 	}
-	var client *scopus.Client
-	var o *oa.Client
-	warn := ""
-	pr, _, rerr := cfg.Resolve(profile)
-	if rerr == nil {
-		client = scopus.New(pr.BaseURL, pr.APIKey, pr.InstToken, pr.RPS)
-		client.Quotas = st
-		o = oa.New(os.Getenv("SCOPUSEYE_UNPAYWALL_URL"), pr.UnpaywallEmail)
-		o.AllowPrivate = os.Getenv("SCOPUSEYE_OA_ALLOW_PRIVATE") == "1"
-	} else {
-		warn = rerr.Error()
-	}
+	client, o, warn := Clients(cfg, profile, st)
 	svc := service.New(st, client, o, cfg.FilesDir())
 	return &Opened{Backend: svc, Local: svc, Cfg: cfg, Warning: warn,
 		Close: func() { svc.Close(); st.Close() }}, nil
+}
+
+// Clients costruisce i client Elsevier e Unpaywall del profilo; senza API
+// key restituisce nil e il motivo (warn).
+func Clients(cfg *config.Config, profile string, st *store.Store) (*scopus.Client, *oa.Client, string) {
+	pr, _, err := cfg.Resolve(profile)
+	if err != nil {
+		return nil, nil, err.Error()
+	}
+	c := scopus.New(pr.BaseURL, pr.APIKey, pr.InstToken, pr.RPS)
+	c.Quotas = st
+	o := oa.New(os.Getenv("SCOPUSEYE_UNPAYWALL_URL"), pr.UnpaywallEmail)
+	o.AllowPrivate = os.Getenv("SCOPUSEYE_OA_ALLOW_PRIVATE") == "1"
+	return c, o, ""
+}
+
+// Reload rilegge la configurazione e sostituisce i client del servizio
+// locale senza riavvio. Restituisce l'eventuale avviso (es. API key mancante).
+func (o *Opened) Reload(profile string) (string, error) {
+	if o.Local == nil {
+		return "", errors.New("modalità remota: le impostazioni sono sul server")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return "", err
+	}
+	c, oac, warn := Clients(cfg, profile, o.Local.Store)
+	o.Local.SetClients(c, oac)
+	o.Cfg, o.Warning = cfg, warn
+	return warn, nil
 }
 
 // Open sceglie locale o remoto: se remoteURL (o SCOPUSEYE_REMOTE) è
