@@ -55,53 +55,6 @@ func homeDir() string {
 	return "."
 }
 
-// ---- nuovo job ----
-
-func (m *Model) openForm(query, name string) {
-	q, n := textField("Query Scopus", query), textField("Nome", name)
-	yf, yt := textField("Dall'anno (vuoto = tutti)", ""), textField("All'anno", "")
-	view := choiceField("Vista", 1, "STANDARD", "COMPLETE")
-	out := textField("Cartella di output (vuota = predefinita)", "")
-	fmts := textField("Esportazione automatica (es. csv,ris,xlsx)", "")
-	run := boolField("Avvia subito", false)
-	f := &form{title: "Nuovo job", fields: []*field{q, n, yf, yt, view, out, fmts, run},
-		note: "Con anno iniziale e finale il job viene diviso per anno: parti più piccole, riprese più rapide.\nVista STANDARD: 200 record per chiamata, solo l'autore principale. COMPLETE: 25 per chiamata, tutti gli autori."}
-	f.submit = func() (tea.Cmd, error) {
-		from, err := intField(yf, "anno iniziale")
-		if err != nil {
-			return nil, err
-		}
-		to, err := intField(yt, "anno finale")
-		if err != nil {
-			return nil, err
-		}
-		ef, err := service.NormFormats([]string{fmts.text()})
-		if err != nil {
-			return nil, err
-		}
-		req := service.NewJobReq{Query: q.text(), Name: n.text(), View: view.choice(), Split: "none",
-			YearFrom: from, YearTo: to, OutputDir: m.localPath(out.text()), ExportFormats: ef}
-		if from > 0 && to > 0 {
-			req.Split = "year"
-		}
-		start := run.on
-		return func() tea.Msg {
-			id, err := m.be.NewJob(m.ctx(), req)
-			if err != nil {
-				return actionMsg{err: err}
-			}
-			if start {
-				if _, err := m.be.StartTask(m.ctx(), service.TaskReq{Kind: service.TaskJobRun, JobID: id}); err != nil {
-					return actionMsg{err: err}
-				}
-				return actionMsg{text: fmt.Sprintf("job %d creato e avviato", id), selJob: id}
-			}
-			return actionMsg{text: fmt.Sprintf("job %d creato: premi x per avviarlo", id), selJob: id}
-		}, nil
-	}
-	m.openFormSpec(f)
-}
-
 // localPath espande ~ solo in locale: con un server remoto il percorso è
 // relativo alla radice dei dati del server.
 func (m *Model) localPath(p string) string {
@@ -228,7 +181,7 @@ func (m *Model) fetchForm(j *store.Job) {
 // ---- cartella di output ----
 
 func (m *Model) outDirForm(j *store.Job) {
-	d := textField("Cartella di output", j.OutputDir)
+	d := dirField("Cartella di output", j.OutputDir, &dirSpec{backend: true})
 	note := "Vuota = cartella predefinita. I file già scaricati restano dove sono."
 	if m.Remote {
 		note += "\nCon un server remoto la cartella è relativa alla radice dei dati del server."
@@ -260,8 +213,9 @@ func (m *Model) exportForm(j *store.Job) {
 	if j == nil {
 		scope = choiceField("Documenti", 0, "tutto l'archivio")
 	}
-	path := textField("File", "")
-	defaultPath := func() string {
+	var defaultPath func() string
+	path := dirField("File (vuoto = predefinito)", "", &dirSpec{file: func() string { return filepath.Base(defaultPath()) }})
+	defaultPath = func() string {
 		ext := export.Ext(format.choice())
 		if j != nil && j.OutputDir != "" && !m.Remote && scope.choice() == "solo il job" {
 			return filepath.Join(j.OutputDir, fmt.Sprintf("job-%d.%s", j.ID, ext))
@@ -398,11 +352,11 @@ func (m *Model) saveFileForm(d *service.DocDetail) {
 	}
 	doc := d.Doc
 	format := choiceField("Formato", 0, fmts...)
-	path := textField("File", "")
 	name := safeBase(doc.DOI)
 	if name == "" {
 		name = doc.EID
 	}
+	path := dirField("File (vuoto = predefinito)", "", &dirSpec{file: func() string { return name + "." + format.choice() }})
 	f := &form{title: "Salva full text " + doc.EID, fields: []*field{format, path},
 		note: "File vuoto = " + filepath.Join(homeDir(), name+"."+fmts[0])}
 	f.submit = func() (tea.Cmd, error) {

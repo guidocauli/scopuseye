@@ -37,8 +37,12 @@ func (m *Model) View() string {
 	if m.w == 0 {
 		return "avvio…"
 	}
+	m.hdrs = m.hdrs[:0]
 	return clip(m.view(), m.w, m.h)
 }
+
+// bodyTop: riga dello schermo in cui inizia il corpo (dopo titolo e schede).
+const bodyTop = 2
 
 // clip garantisce che nessuna riga superi il terminale (anche le finestre
 // sovrapposte e il titolo) e che le righe non siano più dell'altezza.
@@ -120,24 +124,26 @@ func (m *Model) tabs() string {
 func (m *Model) footer() string {
 	help := ""
 	switch {
+	case m.dp != nil:
+		help = "↑↓ scegli · Invio apri o usa · ← o Backspace cartella superiore · n nuova sottocartella · Esc annulla"
 	case m.fm != nil:
-		help = formHelp()
+		help = m.formHelp()
 	case m.ask != nil:
 		help = "s conferma · un altro tasto annulla"
 	case m.sc == scJobs:
-		help = "n nuovo · x avvia · e arricchisci · f full text · o cartella · w esporta · F formati · d elimina · Invio dettaglio · ? aiuto"
+		help = "? aiuto · n nuovo · m modifica · c duplica · x avvia · R riesegui · e arricchisci · f full text · o cartella · w esporta · F formati · d elimina · s/S ordine"
 	case m.sc == scJobDetail:
-		help = "x avvia · e arricchisci · f full text · o cartella · w esporta · F formati · d elimina · Esc indietro"
+		help = "m modifica · c duplica · x avvia · R riesegui · e arricchisci · f full text · o cartella · w esporta · F formati · d elimina · s/S ordine parti · Esc indietro"
 	case m.sc == scDocs:
-		help = "/ cerca · s ordine · c citazioni · a arricchiti · p PDF · J job · x azzera · ←→ pagine · w esporta · Invio dettaglio"
+		help = "/ cerca · s/S ordine · c citazioni · a arricchiti · p PDF · J job · x azzera · ←→ pagine · w esporta · Invio dettaglio"
 	case m.sc == scDocDetail:
 		help = "↑↓ PgSu/PgGiù scorri · s salva full text · Esc indietro"
 	case m.sc == scSearch && m.sedit:
 		help = "scrivi la query · Invio cerca · Esc fine modifica (poi 1-4, e, v, l…) · Tab scheda successiva"
 	case m.sc == scSearch:
-		help = "/ nuova query · Invio dettaglio · e stima · v vista · l quanti · n crea job · ? aiuto"
+		help = "? aiuto · / nuova query · Invio dettaglio · s/S ordine · e stima · v vista · l quanti · n crea job"
 	case m.sc == scInfo:
-		help = "↑↓ task · c annulla task · u azzera quote · r aggiorna · ? aiuto"
+		help = "? aiuto · ↑↓ task · s/S ordine · c annulla task · u azzera quote · r aggiorna"
 	}
 	st := m.status
 	if st == "" {
@@ -148,23 +154,27 @@ func (m *Model) footer() string {
 
 const helpText = `Schede: 1 Job · 2 Documenti · 3 Cerca · 4 Stato (anche Tab o clic sulla scheda)
 Ovunque: ? aiuto · q esci · ↑↓ (o j k, rotella) muovi · g/G inizio/fine
+Elenchi: s ordina per la colonna successiva · S inverte il verso · clic sull'intestazione
 
-Job: n nuovo job · Invio dettaglio · x avvia o riprendi · e arricchisci (opzioni)
-     f full text (formati, fonti, ritenta) · o cartella di output · w esporta su file
-     F formati di esportazione automatica nella cartella del job · d elimina
-Documenti: / testo · s ordine · c citazioni minime · a arricchiti · p con PDF
-     J filtra per job · x azzera filtri · ←→ pagine · Invio dettaglio · w esporta
+Job: n nuovo (procedura guidata) · m modifica · c duplica · R riesegui dall'inizio
+     x avvia o riprendi · e arricchisci · f full text · o cartella di output
+     w esporta su file · F formati di esportazione automatica · d elimina · Invio dettaglio
+Documenti: / testo · c citazioni minime · a arricchiti · p con PDF · J filtra per job
+     x azzera filtri · ←→ pagine · Invio dettaglio · w esporta
 Dettaglio documento: s salva il full text · PgSu/PgGiù scorri · Esc indietro
-Cerca: / scrivi la query · Invio cerca · e stima · v vista STANDARD/COMPLETE
-     l numero di risultati · Invio su un risultato: dettaglio · n crea job
+Cerca: / scrivi la query · Invio cerca · e stima · v vista · l numero di risultati
+     Invio su un risultato: dettaglio · n crea job
 Stato: ↑↓ scegli task e vedi il log · c annulla · u azzera lo stato delle quote
 
 Moduli: Tab/↑↓ campo · ←→ o spazio scelta · spazio casella · Invio avanti
-     Ctrl+S conferma · Esc annulla
+     Ctrl+S conferma · Esc annulla · Ctrl+O sfoglia le cartelle
+Procedura guidata: Invio/PgGiù passo successivo · Esc/PgSu passo precedente · Ctrl+T conta
 Uscendo con task in corso (in locale) vengono interrotti: lo stato è salvato.`
 
 func (m *Model) body() string {
 	switch {
+	case m.dp != nil:
+		return m.dirView()
 	case m.fm != nil:
 		return m.formSpecView()
 	case m.sc == scJobs:
@@ -216,26 +226,14 @@ func (m *Model) jobsView() string {
 		return stDim.Render("Nessun job. Premi n per crearne uno, oppure usa la scheda Cerca.")
 	}
 	var b strings.Builder
-	b.WriteString(stDim.Render(pad("ID", 5)+pad("STATO", 14)+pad("AVANZ.", 18)+pad("PARTI", 8)+"NOME / QUERY") + "\n")
-	qw := max(10, m.w-48)
+	cols := visibleCols(jobCols(), m.w)
+	ws := widths(cols, m.w)
+	b.WriteString(m.header("jobs", cols, ws, m.jsort, bodyTop+lines(&b)) + "\n")
 	from, to := visible(m.jcur, len(m.jobs), m.bodyRoom()-lines(&b))
 	for i := from; i < to; i++ {
 		j := m.jobs[i]
-		prog := fmt.Sprintf("%d/%d", j.Fetched, j.Total)
-		if j.Total <= 0 {
-			prog = fmt.Sprintf("%d/?", j.Fetched)
-		}
-		name := j.Name
-		if name == "" {
-			name = j.Query
-		}
-		plain := pad(fmt.Sprint(j.ID), 5) + pad(j.Status, 14) + pad(prog, 18) + pad(fmt.Sprintf("%d/%d", j.PartsDone, j.Parts), 8) + trunc(name, qw)
-		if i == m.jcur {
-			b.WriteString(stSel.Render(pad(plain, m.w)) + "\n")
-		} else {
-			line := pad(fmt.Sprint(j.ID), 5) + pad(statusStyle(j.Status), 14) + pad(prog, 18) + pad(fmt.Sprintf("%d/%d", j.PartsDone, j.Parts), 8) + trunc(name, qw)
-			b.WriteString(line + "\n")
-		}
+		vals := []string{fmt.Sprint(j.ID), j.Status, fmtProgress(j.Fetched, j.Total), fmt.Sprintf("%d/%d", j.PartsDone, j.Parts), jobLabel(j), fmtTime(j.Updated)}
+		b.WriteString(row(cols, ws, vals[:len(cols)], i == m.jcur, m.w) + "\n")
 	}
 	return b.String()
 }
@@ -260,7 +258,11 @@ func (m *Model) jobDetailView() string {
 	var b strings.Builder
 	b.WriteString(stTitle.Render(fmt.Sprintf("Job %d  %s", j.ID, j.Name)) + "  " + statusStyle(j.Status) + "\n")
 	b.WriteString(trunc("Query: "+j.Query, m.w) + "\n")
-	b.WriteString(fmt.Sprintf("Vista: %s  Divisione: %s  Creato: %s  Aggiornato: %s\n", j.View, j.Split, fmtTime(j.Created), fmtTime(j.Updated)))
+	split := map[string]string{"none": "nessuna", "year": "per anno"}[j.Split]
+	if j.Split == "year" && j.YearFrom > 0 {
+		split += fmt.Sprintf(" (%d–%d)", j.YearFrom, j.YearTo)
+	}
+	b.WriteString(fmt.Sprintf("Vista: %s  Divisione: %s  Creato: %s  Aggiornato: %s\n", j.View, split, fmtTime(j.Created), fmtTime(j.Updated)))
 	if j.OutputDir != "" {
 		b.WriteString(trunc("Output: "+j.OutputDir, m.w) + "\n")
 	} else {
@@ -277,17 +279,24 @@ func (m *Model) jobDetailView() string {
 	}
 	b.WriteString(fmt.Sprintf("Documenti: %d  arricchiti: %d  non disponibili: %d  riferimenti: %d\n\n",
 		d.Stats.Docs, d.Stats.Enriched, d.Stats.Unavailable, d.Stats.Refs))
-	b.WriteString(stDim.Render(pad("PARTE", 16)+pad("SCARICATI", 14)+"AVANZAMENTO") + "\n")
+	cols := partCols
+	ws := widths(cols, m.w)
+	ws[len(ws)-1] = max(4, min(32, m.w-ws[0]-ws[1]-ws[2]-3))
+	b.WriteString(m.header("parts", cols, ws, m.psort, bodyTop+lines(&b)) + "\n")
 	pfrom, pto := visible(0, len(d.Parts), m.bodyRoom()-lines(&b))
 	if pto < len(d.Parts) { // riga di riepilogo per le parti non visibili
 		pto = max(pfrom, pto-1)
 	}
 	for _, p := range d.Parts[pfrom:pto] {
-		mark := " "
+		label := p.Label
 		if p.Done {
-			mark = "✓"
+			label = "✓ " + label
 		}
-		b.WriteString(fmt.Sprintf("%s %s%s%s\n", mark, pad(trunc(p.Label, 14), 15), pad(fmt.Sprintf("%d/%d", p.Fetched, p.Total), 14), bar(p.Fetched, p.Total, 30)))
+		total := "?"
+		if p.Total >= 0 {
+			total = fmt.Sprint(p.Total)
+		}
+		b.WriteString(row(cols, ws, []string{label, fmt.Sprint(p.Fetched), total, bar(p.Fetched, p.Total, ws[3])}, false, m.w) + "\n")
 	}
 	if pto < len(d.Parts) {
 		done := 0
@@ -303,7 +312,12 @@ func (m *Model) jobDetailView() string {
 
 func (m *Model) docsView() string {
 	var b strings.Builder
-	f := []string{"ordine " + m.dq.Sort}
+	cols := visibleCols(docCols, m.w)
+	st := docSort(m.dq.Sort)
+	f := []string{"ordine " + sortLabel(docCols, st)}
+	if m.dq.JobID > 0 {
+		f = append(f, fmt.Sprintf("job %d", m.dq.JobID))
+	}
 	if m.dq.Text != "" {
 		f = append(f, "testo «"+m.dq.Text+"»")
 	}
@@ -329,22 +343,29 @@ func (m *Model) docsView() string {
 		return b.String() + stDim.Render("Nessun documento con questi filtri.")
 	}
 	b.WriteString(stDim.Render(fmt.Sprintf("%d–%d di %d", m.dq.Offset+1, m.dq.Offset+len(m.dpage.Docs), tot)) + "\n")
-	tw := max(10, m.w-46)
+	ws := widths(cols, m.w)
+	b.WriteString(m.header("docs", cols, ws, st, bodyTop+lines(&b)) + "\n")
 	dfrom, dto := visible(m.dcur, len(m.dpage.Docs), m.bodyRoom()-lines(&b))
 	for i := dfrom; i < dto; i++ {
 		d := m.dpage.Docs[i]
 		e := " "
-		if d.Enriched == 1 {
+		switch d.Enriched {
+		case 1:
 			e = "✓"
+		case 2:
+			e = "–"
 		}
-		plain := fmt.Sprintf("%s %-5d %5d %-14s %s", e, d.Year, d.CitedBy, trunc(d.Creator, 14), trunc(d.Title, tw))
-		if i == m.dcur {
-			b.WriteString(stSel.Render(pad(trunc(plain, m.w), m.w)) + "\n")
-		} else {
-			b.WriteString(trunc(plain, m.w) + "\n")
-		}
+		vals := []string{e, yearStr(d.Year), fmt.Sprint(d.CitedBy), d.Creator, d.Title, d.Source}
+		b.WriteString(row(cols, ws, vals[:len(cols)], i == m.dcur, m.w) + "\n")
 	}
 	return b.String()
+}
+
+func yearStr(y int) string {
+	if y <= 0 {
+		return "-"
+	}
+	return fmt.Sprint(y)
 }
 
 func yn(s string) string {
@@ -433,16 +454,14 @@ func (m *Model) searchView() string {
 		return b.String()
 	}
 	b.WriteString(stDim.Render(fmt.Sprintf("%d risultati totali, mostrati %d. Invio: dettaglio · n: job di estrazione completa.", m.sres.Total, len(m.sres.Docs))) + "\n")
-	tw := max(10, m.w-34)
+	cols := visibleCols(searchCols, m.w)
+	ws := widths(cols, m.w)
+	b.WriteString(m.header("search", cols, ws, m.ssort, bodyTop+lines(&b)) + "\n")
 	from, to := visible(m.scur, len(m.sres.Docs), m.bodyRoom()-lines(&b))
 	for i := from; i < to; i++ {
 		d := m.sres.Docs[i]
-		plain := fmt.Sprintf("%-5d %5d %-14s %s", d.Year, d.CitedBy, trunc(d.Creator, 14), trunc(d.Title, tw))
-		if i == m.scur {
-			b.WriteString(stSel.Render(pad(trunc(plain, m.w), m.w)) + "\n")
-		} else {
-			b.WriteString(trunc(plain, m.w) + "\n")
-		}
+		vals := []string{yearStr(d.Year), fmt.Sprint(d.CitedBy), d.Creator, d.Title, d.Source}
+		b.WriteString(row(cols, ws, vals[:len(cols)], i == m.scur, m.w) + "\n")
 	}
 	return b.String()
 }
@@ -472,14 +491,17 @@ func (m *Model) infoView() string {
 	if len(m.tasks) == 0 {
 		b.WriteString(stDim.Render("  nessun task in questa sessione del server") + "\n")
 	}
-	tfrom, tto := visible(m.logTask, len(m.tasks), min(8, max(1, m.bodyRoom()-lines(&b)-4)))
-	for i := tfrom; i < tto; i++ {
-		t := m.tasks[i]
-		line := fmt.Sprintf("%-6s %-8s job %-3d %-13s %s", t.ID, t.Kind, t.JobID, t.Status, trunc(t.Summary+t.Error, max(10, m.w-50)))
-		if i == m.logTask {
-			b.WriteString(stSel.Render(pad(trunc(line, m.w), m.w)) + "\n")
-		} else {
-			b.WriteString(trunc(line, m.w) + "\n")
+	if len(m.tasks) > 0 {
+		ws := widths(taskCols, m.w)
+		b.WriteString(m.header("tasks", taskCols, ws, m.tsort, bodyTop+lines(&b)) + "\n")
+		tfrom, tto := visible(m.logTask, len(m.tasks), min(8, max(1, m.bodyRoom()-lines(&b)-4)))
+		for i := tfrom; i < tto; i++ {
+			t := m.tasks[i]
+			job := ""
+			if t.JobID > 0 {
+				job = fmt.Sprint(t.JobID)
+			}
+			b.WriteString(row(taskCols, ws, []string{t.ID, t.Kind, job, t.Status, fmtTime(t.Started), t.Summary + t.Error}, i == m.logTask, m.w) + "\n")
 		}
 	}
 	if len(m.log) > 0 {
@@ -501,18 +523,18 @@ func lines(b *strings.Builder) int { return strings.Count(b.String(), "\n") }
 func wrapText(t string, w int) string {
 	w = max(20, w)
 	var out []string
-	line := ""
-	for _, word := range strings.Fields(t) {
-		if line != "" && runewidth.StringWidth(line)+1+runewidth.StringWidth(word) > w {
-			out = append(out, line)
-			line = word
-		} else if line == "" {
-			line = word
-		} else {
-			line += " " + word
+	for _, par := range strings.Split(t, "\n") { // gli a capo voluti restano
+		line := ""
+		for _, word := range strings.Fields(par) {
+			if line != "" && runewidth.StringWidth(line)+1+runewidth.StringWidth(word) > w {
+				out = append(out, line)
+				line = word
+			} else if line == "" {
+				line = word
+			} else {
+				line += " " + word
+			}
 		}
-	}
-	if line != "" {
 		out = append(out, line)
 	}
 	return strings.Join(out, "\n")

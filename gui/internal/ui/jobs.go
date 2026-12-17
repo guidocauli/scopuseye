@@ -14,6 +14,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/guidocauli/scopuseye/internal/export"
+	"github.com/guidocauli/scopuseye/internal/listsort"
 	"github.com/guidocauli/scopuseye/internal/service"
 	"github.com/guidocauli/scopuseye/internal/store"
 )
@@ -29,13 +30,30 @@ type jobsTab struct {
 	detailJD *service.JobDetail
 	busy     atomic.Bool
 	dbusy    atomic.Bool
+	jsort    *tableSorter
+	psort    *tableSorter
+	reselect bool // Select programmatico: non ricaricare il dettaglio
 
-	bRun, bEnrich, bFetch, bDel, bDir, bExp *widget.Button
+	bRun, bEnrich, bFetch, bDel, bDir, bExp, bEdit, bDup, bRerun *widget.Button
 }
 
 func newJobsTab(a *App) *jobsTab { return &jobsTab{a: a, sel: -1} }
 
-var jobCols = []string{"ID", "Stato", "Documenti", "Parti", "Nome / query"}
+var jobCols = []gcol{
+	{Title: "ID", Key: "id", W: 60},
+	{Title: "Stato", Key: "status", W: 120},
+	{Title: "Documenti", Key: "progress", W: 130, Desc0: true},
+	{Title: "Parti", Key: "parts", W: 80},
+	{Title: "Nome / query", Key: "name", W: 360},
+	{Title: "Aggiornato", Key: "updated", W: 130, Desc0: true},
+}
+
+var partCols = []gcol{
+	{Title: "Parte", Key: "label", W: 140},
+	{Title: "Scaricati", Key: "fetched", W: 110, Desc0: true},
+	{Title: "Totale", Key: "total", W: 110, Desc0: true},
+	{Title: "Stato", Key: "done", W: 120},
+}
 
 func (t *jobsTab) content() fyne.CanvasObject {
 	t.table = widget.NewTableWithHeaders(
@@ -62,30 +80,20 @@ func (t *jobsTab) content() fyne.CanvasObject {
 			case 3:
 				l.SetText(fmt.Sprintf("%d / %d", j.PartsDone, j.Parts))
 			case 4:
-				n := j.Name
-				if n == "" {
-					n = j.Query
-				}
-				l.SetText(n)
+				l.SetText(listsort.JobLabel(j))
+			case 5:
+				l.SetText(j.Updated.Local().Format("02/01/2006 15:04"))
 			}
 		})
-	t.table.CreateHeader = func() fyne.CanvasObject { return widget.NewLabel("") }
-	t.table.UpdateHeader = func(id widget.TableCellID, o fyne.CanvasObject) {
-		l := o.(*widget.Label)
-		if id.Row < 0 && id.Col >= 0 && id.Col < len(jobCols) {
-			l.SetText(jobCols[id.Col])
-		} else {
-			l.SetText("")
-		}
-	}
-	for i, w := range []float32{50, 120, 130, 70, 400} {
-		t.table.SetColumnWidth(i, w)
-	}
+	t.jsort = t.a.newTableSorter("jobs", t.table, jobCols, "id", false)
+	t.jsort.OnSort = func() { t.sortJobs(); t.table.Refresh() }
 	t.table.OnSelected = func(id widget.TableCellID) {
 		if id.Row >= 0 && id.Row < len(t.jobs) {
 			t.sel, t.selID = id.Row, t.jobs[id.Row].ID
 			t.updateButtons()
-			t.loadDetail()
+			if !t.reselect {
+				t.loadDetail()
+			}
 		}
 	}
 
@@ -94,9 +102,9 @@ func (t *jobsTab) content() fyne.CanvasObject {
 	t.parts = widget.NewTableWithHeaders(
 		func() (int, int) {
 			if t.detailJD == nil {
-				return 0, 3
+				return 0, len(partCols)
 			}
-			return len(t.detailJD.Parts), 3
+			return len(t.detailJD.Parts), len(partCols)
 		},
 		func() fyne.CanvasObject { return widget.NewLabel("") },
 		func(id widget.TableCellID, o fyne.CanvasObject) {
@@ -110,8 +118,14 @@ func (t *jobsTab) content() fyne.CanvasObject {
 			case 0:
 				l.SetText(p.Label)
 			case 1:
-				l.SetText(fmt.Sprintf("%d / %d", p.Fetched, p.Total))
+				l.SetText(strconv.Itoa(p.Fetched))
 			case 2:
+				if p.Total < 0 {
+					l.SetText("?")
+				} else {
+					l.SetText(strconv.Itoa(p.Total))
+				}
+			case 3:
 				if p.Done {
 					l.SetText("completata")
 				} else {
@@ -119,21 +133,27 @@ func (t *jobsTab) content() fyne.CanvasObject {
 				}
 			}
 		})
-	t.parts.CreateHeader = func() fyne.CanvasObject { return widget.NewLabel("") }
-	t.parts.UpdateHeader = func(id widget.TableCellID, o fyne.CanvasObject) {
-		l := o.(*widget.Label)
-		if id.Row < 0 && id.Col >= 0 {
-			l.SetText([]string{"Parte", "Scaricati", "Stato"}[id.Col%3])
-		} else {
-			l.SetText("")
+	t.psort = t.a.newTableSorter("parts", t.parts, partCols, "label", false)
+	t.psort.OnSort = func() {
+		if t.detailJD != nil {
+			listsort.Sort(t.detailJD.Parts, t.psort.Key, t.psort.Desc, listsort.Parts)
 		}
+		t.parts.Refresh()
 	}
-	t.parts.SetColumnWidth(0, 140)
-	t.parts.SetColumnWidth(1, 120)
-	t.parts.SetColumnWidth(2, 120)
 
-	bNew := widget.NewButton("Nuovo job…", func() { t.a.newJobDialog("") })
+	bNew := widget.NewButton("Nuovo job…", func() { t.a.jobWizard(wizNew, nil, "") })
+	t.bEdit = widget.NewButton("Modifica…", func() {
+		if j := t.selectedJob(); j != nil {
+			t.a.jobWizard(wizEdit, j, "")
+		}
+	})
+	t.bDup = widget.NewButton("Duplica…", func() {
+		if j := t.selectedJob(); j != nil {
+			t.a.jobWizard(wizDup, j, "")
+		}
+	})
 	t.bRun = widget.NewButton("Avvia / riprendi", t.run)
+	t.bRerun = widget.NewButton("Riesegui…", t.rerun)
 	t.bEnrich = widget.NewButton("Arricchisci…", func() { t.a.enrichDialog(t.selectedJob()) })
 	t.bFetch = widget.NewButton("Full text…", func() { t.a.fetchDialog(t.selectedJob()) })
 	t.bDel = widget.NewButton("Elimina…", t.del)
@@ -141,10 +161,10 @@ func (t *jobsTab) content() fyne.CanvasObject {
 	t.bExp = widget.NewButton("Esportazione…", func() { t.a.jobExportDialog(t.selectedJob()) })
 	bRef := widget.NewButton("Aggiorna", func() { t.refresh() })
 	t.updateButtons()
-	bar := container.NewHScroll(container.NewHBox(bNew, t.bRun, t.bEnrich, t.bFetch, t.bDir, t.bExp, t.bDel, bRef))
+	bar := container.NewHScroll(container.NewHBox(bNew, t.bEdit, t.bDup, t.bRun, t.bRerun, t.bEnrich, t.bFetch, t.bDir, t.bExp, t.bDel, bRef))
 
-	lower := container.NewBorder(t.detail, nil, nil, nil, t.parts)
-	return container.NewBorder(bar, nil, nil, nil, container.NewVSplit(t.table, lower))
+	lower := container.NewBorder(t.detail, nil, nil, nil, t.psort.View())
+	return container.NewBorder(bar, nil, nil, nil, container.NewVSplit(t.jsort.View(), lower))
 }
 
 func statusIT(s string) string {
@@ -176,7 +196,7 @@ func (t *jobsTab) selectedJob() *store.Job {
 
 func (t *jobsTab) updateButtons() {
 	has := t.selectedJob() != nil
-	for _, b := range []*widget.Button{t.bRun, t.bEnrich, t.bFetch, t.bDel, t.bDir, t.bExp} {
+	for _, b := range []*widget.Button{t.bRun, t.bEnrich, t.bFetch, t.bDel, t.bDir, t.bExp, t.bEdit, t.bDup, t.bRerun} {
 		if b == nil {
 			continue
 		}
@@ -202,12 +222,7 @@ func (t *jobsTab) refresh() {
 				return
 			}
 			t.jobs = js
-			t.sel = -1
-			for i, j := range js {
-				if j.ID == t.selID {
-					t.sel = i
-				}
-			}
+			t.sortJobs()
 			if t.sel < 0 {
 				t.selID, t.detailJD = 0, nil
 				t.detail.SetText("Seleziona un job.")
@@ -219,6 +234,44 @@ func (t *jobsTab) refresh() {
 				t.loadDetail()
 			}
 		}
+	})
+}
+
+// sortJobs ordina l'elenco e sposta l'evidenziazione sul job selezionato.
+func (t *jobsTab) sortJobs() {
+	listsort.Sort(t.jobs, t.jsort.Key, t.jsort.Desc, listsort.Jobs)
+	old := t.sel
+	t.sel = -1
+	for i, j := range t.jobs {
+		if j.ID == t.selID {
+			t.sel = i
+		}
+	}
+	if t.sel >= 0 && t.sel != old {
+		t.reselect = true
+		t.table.Select(widget.TableCellID{Row: t.sel, Col: 0})
+		t.reselect = false
+	}
+}
+
+// rerun riporta il job all'inizio e lo esegue di nuovo.
+func (t *jobsTab) rerun() {
+	j := t.selectedJob()
+	if j == nil {
+		return
+	}
+	id := j.ID
+	t.a.confirm("Riesegui job", fmt.Sprintf("Rieseguire il job %d dall'inizio?\nI documenti già trovati restano nel job e non vengono duplicati.", id), "Riesegui", func() {
+		t.a.bg(func() func() {
+			err := t.a.B.ResetJob(context.Background(), id)
+			return func() {
+				if err != nil {
+					t.a.showError(err)
+					return
+				}
+				t.a.startTask(service.TaskReq{Kind: service.TaskJobRun, JobID: id}, fmt.Sprintf("job %d dall'inizio", id))
+			}
+		})
 	})
 }
 
@@ -235,10 +288,15 @@ func (t *jobsTab) loadDetail() {
 				return
 			}
 			t.detailJD = d
+			listsort.Sort(d.Parts, t.psort.Key, t.psort.Desc, listsort.Parts)
 			j := d.Job
 			var b strings.Builder
+			split := map[string]string{"none": "nessuna", "year": "per anno"}[j.Split]
+			if j.Split == "year" && j.YearFrom > 0 {
+				split += fmt.Sprintf(" (%d–%d)", j.YearFrom, j.YearTo)
+			}
 			fmt.Fprintf(&b, "Job %d — %s. Query: %s\nVista %s, divisione %s. Documenti %d, arricchiti %d, non disponibili %d, riferimenti %d.",
-				j.ID, statusIT(j.Status), j.Query, j.View, j.Split, d.Stats.Docs, d.Stats.Enriched, d.Stats.Unavailable, d.Stats.Refs)
+				j.ID, statusIT(j.Status), j.Query, j.View, split, d.Stats.Docs, d.Stats.Enriched, d.Stats.Unavailable, d.Stats.Refs)
 			if j.OutputDir != "" {
 				fmt.Fprintf(&b, "\nCartella di output: %s", j.OutputDir)
 			} else {
@@ -337,7 +395,7 @@ func (t *jobsTab) setDir() {
 	if t.a.Op.Remote != "" {
 		label += "\nCon un server remoto la cartella è relativa alla radice dei dati del server."
 	}
-	t.a.askText(fmt.Sprintf("Cartella di output del job %d", id), label, j.OutputDir, "Imposta", func(v string) {
+	t.a.askPath(fmt.Sprintf("Cartella di output del job %d", id), label, j.OutputDir, "Imposta", true, nil, func(v string) {
 		v = strings.TrimSpace(v)
 		if t.a.Op.Remote == "" {
 			v = expandHome(v)
@@ -404,112 +462,6 @@ func (a *App) startTask(r service.TaskReq, what string) {
 			a.status.refreshTasks()
 		}
 	})
-}
-
-// ---- nuovo job ----
-
-func (a *App) newJobDialog(query string) {
-	name := widget.NewEntry()
-	q := widget.NewMultiLineEntry()
-	q.SetText(query)
-	q.Wrapping = fyne.TextWrapWord
-	q.SetMinRowsVisible(4)
-	view := widget.NewSelect([]string{"COMPLETE", "STANDARD"}, nil)
-	view.SetSelected("COMPLETE")
-	byYear := widget.NewCheck("Dividi per anno (parti più piccole, riprese più rapide)", nil)
-	autoFmt := widget.NewCheckGroup(export.Formats, nil)
-	autoFmt.Horizontal = true
-	outDir := widget.NewEntry()
-	outDir.SetPlaceHolder("vuota = predefinita (" + a.defaultOutputHint() + ")")
-	from, to := widget.NewEntry(), widget.NewEntry()
-	from.SetPlaceHolder("es. 2015")
-	to.SetPlaceHolder("es. 2024")
-	est := widget.NewLabel("")
-	est.Wrapping = fyne.TextWrapWord
-
-	form := widget.NewForm(
-		widget.NewFormItem("Nome", name),
-		widget.NewFormItem("Query Scopus", q),
-		widget.NewFormItem("Vista", view),
-		widget.NewFormItem("", byYear),
-		widget.NewFormItem("Dall'anno", from),
-		widget.NewFormItem("All'anno", to),
-		widget.NewFormItem("Cartella di output", outDir),
-		widget.NewFormItem("Esportazione automatica", autoFmt),
-	)
-	build := func() (service.NewJobReq, error) {
-		r := service.NewJobReq{Name: strings.TrimSpace(name.Text), Query: strings.TrimSpace(q.Text), View: view.Selected, Split: "none",
-			OutputDir: expandHome(strings.TrimSpace(outDir.Text)), ExportFormats: autoFmt.Selected}
-		if byYear.Checked {
-			r.Split = "year"
-		}
-		for _, f := range []struct {
-			e *widget.Entry
-			d *int
-		}{{from, &r.YearFrom}, {to, &r.YearTo}} {
-			if s := strings.TrimSpace(f.e.Text); s != "" {
-				n, err := strconv.Atoi(s)
-				if err != nil {
-					return r, fmt.Errorf("l'anno %q non è un numero", s)
-				}
-				*f.d = n
-			}
-		}
-		return r, nil
-	}
-	var m *modal
-	bEst := widget.NewButton("Stima", func() {
-		r, err := build()
-		if err != nil {
-			a.showErrorIn(m.W, err)
-			return
-		}
-		est.SetText("Stima in corso…")
-		a.bg(func() func() {
-			e, err := a.B.Estimate(context.Background(), service.EstimateReq{Query: r.Query, View: r.View})
-			return func() {
-				if err != nil {
-					est.SetText("")
-					a.showErrorIn(m.W, err)
-					return
-				}
-				est.SetText(fmt.Sprintf("%d risultati. Ricerca: %d chiamate (~%.1f settimane di quota). Arricchimento: %d chiamate (~%.1f settimane).",
-					e.Total, e.SearchCalls, e.SearchWeeks, e.EnrichCalls, e.EnrichWeeks) + noteSuffix(e.QuotaNote()))
-			}
-		})
-	})
-	create := func(start bool) {
-		r, err := build()
-		if err != nil {
-			a.showErrorIn(m.W, err)
-			return
-		}
-		a.bg(func() func() {
-			id, err := a.B.NewJob(context.Background(), r)
-			return func() {
-				if err != nil {
-					a.showErrorIn(m.W, err)
-					return
-				}
-				m.Hide()
-				a.setStatus(fmt.Sprintf("Job %d creato", id))
-				a.jobs.selID = id
-				a.jobs.refresh()
-				if start {
-					a.startTask(service.TaskReq{Kind: service.TaskJobRun, JobID: id}, fmt.Sprintf("job %d", id))
-				}
-			}
-		})
-	}
-	bCancel := widget.NewButton("Annulla", func() { m.Hide() })
-	bCreate := widget.NewButton("Crea", func() { create(false) })
-	bGo := widget.NewButton("Crea e avvia", func() { create(true) })
-	bGo.Importance = widget.HighImportance
-	m = a.newModal(nil, "Nuovo job", container.NewBorder(nil,
-		container.NewVBox(est, container.NewHBox(bEst, layout.NewSpacer(), bCancel, bCreate, bGo)), nil, nil,
-		container.NewVScroll(form)), fyne.NewSize(640, 520))
-	m.Show()
-	m.W.Canvas().Focus(q)
 }
 
 // ---- opzioni comuni di arricchimento e full text ----

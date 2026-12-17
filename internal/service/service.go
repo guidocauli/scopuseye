@@ -435,17 +435,9 @@ func (s *Service) DeleteJob(_ context.Context, id int64) error {
 	if j == nil {
 		return fmt.Errorf("%w: job %d", ErrNotFound, id)
 	}
-	s.tasks.mu.Lock()
-	for _, t := range s.tasks.tasks {
-		t.mu.Lock()
-		busy := t.info.Status == TaskRunning && t.info.Kind == TaskJobRun && t.info.JobID == id
-		t.mu.Unlock()
-		if busy {
-			s.tasks.mu.Unlock()
-			return fmt.Errorf("%w: il job %d è in esecuzione", ErrConflict, id)
-		}
+	if s.jobTaskRunning(id) {
+		return fmt.Errorf("%w: il job %d è in esecuzione", ErrConflict, id)
 	}
-	s.tasks.mu.Unlock()
 	if err := s.Store.DeleteJob(id); errors.Is(err, store.ErrJobBusy) {
 		return fmt.Errorf("%w: il job %d è in esecuzione in un altro processo", ErrConflict, id)
 	} else if err != nil {

@@ -115,6 +115,29 @@ func (r *rig) entries(w fyne.Window) []*widget.Entry {
 	return es
 }
 
+func (r *rig) check(w fyne.Window, text string) *widget.Check {
+	r.t.Helper()
+	for _, o := range objs(w.Content()) {
+		if c, ok := o.(*widget.Check); ok && c.Text == text {
+			return c
+		}
+	}
+	r.t.Fatalf("casella %q non trovata", text)
+	return nil
+}
+
+// wizardQuery compila il primo passo della procedura guidata (query e nome).
+func (r *rig) wizardQuery(w fyne.Window, query, name string) {
+	r.t.Helper()
+	for _, e := range r.entries(w) {
+		if e.MultiLine {
+			e.SetText(query)
+		} else if strings.HasPrefix(e.PlaceHolder, "facoltativo") {
+			e.SetText(name)
+		}
+	}
+}
+
 func (r *rig) waitTasks() {
 	r.t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
@@ -163,14 +186,33 @@ func TestJobLifecycleThroughDialogs(t *testing.T) {
 	if m.W == r.a.W {
 		t.Fatal("il dialogo deve essere una finestra separata")
 	}
-	es := r.entries(m.W)
-	if len(es) < 4 {
-		t.Fatalf("campi del form: %d", len(es))
+	// procedura guidata: Avanti senza query non procede
+	r.tap(m.W, "Avanti")
+	if !strings.Contains(r.lastModal().W.Title(), "Errore") {
+		t.Fatal("passo successivo con la query vuota")
 	}
-	es[0].SetText("prova") // nome
-	es[1].SetText("TITLE(x)")
-	r.tap(m.W, "Stima")
-	r.tap(m.W, "Crea e avvia")
+	r.press(r.lastModal().W, fyne.KeyReturn)
+	r.wizardQuery(m.W, "TITLE(x)", "prova")
+	r.tap(m.W, "Conta i risultati")
+	r.tap(m.W, "Avanti") // Estrazione
+	r.tap(m.W, "Avanti") // Costo: stima automatica
+	found := false
+	for _, o := range objs(m.W.Content()) {
+		if l, ok := o.(*widget.Label); ok && strings.Contains(l.Text, "12 risultati.") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("stima non mostrata nel passo Costo")
+	}
+	r.tap(m.W, "Indietro") // e di nuovo avanti: i valori restano
+	r.tap(m.W, "Avanti")
+	r.tap(m.W, "Avanti") // Output
+	r.tap(m.W, "Avanti") // Riepilogo
+	if !r.check(m.W, "Avvia subito l'estrazione").Checked {
+		t.Fatal("«Avvia subito» dovrebbe essere attivo per un job nuovo")
+	}
+	r.tap(m.W, "Crea")
 	if len(r.a.modals) != 0 {
 		t.Fatal("il dialogo dovrebbe essersi chiuso")
 	}
@@ -315,10 +357,9 @@ func TestDocsFiltersPaginationAndDetail(t *testing.T) {
 	d.reset()
 
 	// ordinamento
-	d.sortSel.SetSelected("Meno citati")
-	d.apply()
-	if d.page.Docs[0].CitedBy > d.page.Docs[1].CitedBy {
-		t.Fatal("ordinamento crescente non applicato")
+	d.sorter.clicked(1) // Citazioni: era decrescente, diventa crescente
+	if d.q.Sort != "cited" || d.page.Docs[0].CitedBy > d.page.Docs[1].CitedBy {
+		t.Fatalf("ordinamento crescente non applicato: %q", d.q.Sort)
 	}
 
 	// dettaglio con selezione
@@ -642,20 +683,22 @@ func TestJobOutputDirGUI(t *testing.T) {
 	out := filepath.Join(r.dir, "uscita")
 	r.tap(r.a.W, "Nuovo job…")
 	m := r.lastModal()
-	var q, dir *widget.Entry
+	r.wizardQuery(m.W, "TITLE(x)", "")
+	for i := 0; i < 3; i++ {
+		r.tap(m.W, "Avanti")
+	}
+	var dir *widget.Entry
 	for _, e := range r.entries(m.W) {
-		switch {
-		case e.MultiLine:
-			q = e
-		case strings.HasPrefix(e.PlaceHolder, "vuota = predefinita"):
+		if strings.HasPrefix(e.PlaceHolder, "vuota = predefinita") {
 			dir = e
 		}
 	}
-	if q == nil || dir == nil {
-		t.Fatal("campi del dialogo non trovati")
+	if dir == nil {
+		t.Fatal("campo cartella non trovato nel passo Output")
 	}
-	q.SetText("TITLE(x)")
 	dir.SetText("relativa") // in locale va rifiutata
+	r.tap(m.W, "Avanti")
+	r.check(m.W, "Avvia subito l'estrazione").SetChecked(false)
 	r.tap(m.W, "Crea")
 	if !strings.Contains(r.lastModal().W.Title(), "Errore") {
 		t.Fatal("cartella relativa accettata")

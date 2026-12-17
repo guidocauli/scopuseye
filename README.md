@@ -4,7 +4,7 @@
 
 Client per le API Scopus ed Elsevier, pensato per **estrazioni bibliografiche massive e riprendibili**: ricerche con la sintassi di query di Scopus, abstract, riferimenti bibliografici e PDF/XML full text dove l'accesso lo consente. Un unico nucleo in Go, quattro interfacce: riga di comando, terminale (TUI), grafica (GUI) e API REST.
 
-> **Stato: 0.5.0, prima release ([download](https://github.com/guidocauli/scopuseye/releases/latest)).** I parser e i flussi sono verificati con un server Scopus simulato incluso nel repo (`internal/mockscopus`); non sono ancora stati provati sulle API reali di Elsevier. Vedi [Limiti noti](#limiti-noti).
+> **Stato: 0.6.0-dev, in sviluppo; ultima release 0.5.0 ([download](https://github.com/guidocauli/scopuseye/releases)).** I parser e i flussi sono verificati con un server Scopus simulato incluso nel repo (`internal/mockscopus`); non sono ancora stati provati sulle API reali di Elsevier. Vedi [Limiti noti](#limiti-noti).
 
 ---
 
@@ -40,6 +40,10 @@ Estrarre decine di migliaia di record da Scopus con script ad hoc significa scon
 - **Full text**: PDF e XML da Elsevier (ScienceDirect) per le risorse a cui l'istituzione ha diritto, con ripiego sulle versioni open access indicate da Unpaywall. I PDF sono verificati e salvati con SHA-256.
 - **Quote** lette dagli header `X-RateLimit-*` e persistite: a quota esaurita il job si sospende (o attende il reset con `--wait`).
 - **Esportazione** in JSONL, JSON, CSV, TSV, Excel (.xlsx), BibTeX, RIS e CSL-JSON, anche in più formati alla volta; per ogni job si possono scegliere i formati da riscrivere da soli nella sua cartella a ogni aggiornamento.
+- **Job modificabili, duplicabili e rieseguibili**: si cambiano nome, query, vista, anni, cartella e formati (cambiare la definizione ricomincia l'estrazione; i documenti restano nell'archivio), si copiano in un nuovo job e si rieseguono dall'inizio senza duplicare i documenti già trovati.
+- **Procedura guidata** per creare, duplicare e modificare i job in TUI e GUI: query con conteggio, estrazione, costo, cartella e formati, riepilogo.
+- **Selettore di cartelle** in TUI e GUI; con un server remoto sfoglia le cartelle del server sotto la sua radice.
+- **Elenchi ordinabili per colonna** in TUI e GUI; nella GUI le colonne si ridimensionano trascinando il bordo dell'intestazione, e larghezze e ordinamento restano tra una sessione e l'altra.
 - **Quattro interfacce** sullo stesso nucleo: CLI, TUI, GUI e API REST con eventi SSE e specifica OpenAPI.
 - **Locale o remoto**: TUI e GUI possono lavorare su un server scopuseye in rete.
 - Supporto per il **token istituzionale** (`insttoken`) per l'uso fuori dalla rete dell'ente.
@@ -107,15 +111,15 @@ scopuseye export --job 1 -f bibtex,ris,xlsx -o esportazioni/
 
 Prima prova consigliata sulle API reali: `scopuseye selftest` (circa quattro chiamate: ricerca, lettura dei record, abstract con riferimenti, accesso al full text Elsevier, Unpaywall; con `--save DIR` conserva le risposte grezze per la diagnosi). Poi `enrich --limit 5`, `fetch --dry-run` e `fetch --limit 20`.
 
-Elenco dei comandi: `scopuseye` senza argomenti. Tra i principali: `search`, `estimate`, `job new|list|status|run|rm`, `enrich`, `fetch`, `show <eid|doi>`, `export`, `stats`, `quota [--refresh|--forget]`, `selftest`, `tui`, `serve`, `token add|list|rm`.
+Elenco dei comandi: `scopuseye` senza argomenti. Tra i principali: `search`, `estimate`, `job new|list|status|run|edit|dup|rerun|dir|formats|rm`, `enrich`, `fetch`, `show <eid|doi>`, `export`, `stats`, `quota [--refresh|--forget]`, `selftest`, `tui`, `serve`, `token add|list|rm`.
 
 ## Interfacce
 
 Il nucleo (`internal/service`) espone un'unica interfaccia, `Backend`, implementata in locale e da un client HTTP: CLI, TUI, GUI e API la usano allo stesso modo.
 
-**TUI** — `scopuseye tui`. Schede Job, Documenti, Cerca, Stato. Dalla TUI si fa tutto ciò che serve al lavoro quotidiano: nuovo job (anche avviato subito), arricchimento e full text con le loro opzioni, cartella di output, esportazione, filtri e ordinamenti sui documenti (anche per job), dettaglio con abstract e riferimenti, salvataggio del full text, stima e scelta della vista nella ricerca, quote e task con il log. `?` mostra tutti i comandi; il mouse scorre le liste e cambia scheda. Uscendo con task in corso chiede conferma (in locale vengono interrotti, riprendibili). Contro un server remoto: `SCOPUSEYE_TOKEN=... scopuseye tui --remote https://host:8480` (esportazioni e file si salvano sul computer locale).
+**TUI** — `scopuseye tui`. Schede Job, Documenti, Cerca, Stato. Dalla TUI si fa tutto ciò che serve al lavoro quotidiano: nuovo job con procedura guidata, modifica (`m`), copia (`c`) e riesecuzione (`R`), arricchimento e full text con le loro opzioni, cartella di output, esportazione, filtri e ordinamenti sui documenti (anche per job), dettaglio con abstract e riferimenti, salvataggio del full text, stima e scelta della vista nella ricerca, quote e task con il log. Ogni elenco si ordina per colonna: `s` passa alla colonna successiva, `S` inverte il verso, oppure clic sull'intestazione. Nei campi cartella `Ctrl+O` apre il selettore. `?` mostra tutti i comandi; il mouse scorre le liste e cambia scheda. Uscendo con task in corso chiede conferma (in locale vengono interrotti, riprendibili). Contro un server remoto: `SCOPUSEYE_TOKEN=... scopuseye tui --remote https://host:8480` (esportazioni e file si salvano sul computer locale).
 
-**GUI** — `scopuseye-gui`. Raggiunge tutte le funzioni della CLI tranne l'avvio del server: ricerca, stima, job, arricchimento, full text, dettaglio, esportazione, quote, impostazioni e token API. I dialoghi sono finestre vere e spostabili; il resto dell'interfaccia non viene sfocato né scurito. Il layout si adatta ai gestori di finestre a tassellatura. Le impostazioni si applicano subito, senza riavvio; dal menu Aiuto si può lanciare la verifica delle API. Opzioni: `--profile`, `--remote`, `--token`.
+**GUI** — `scopuseye-gui`. Raggiunge tutte le funzioni della CLI tranne l'avvio del server: ricerca, stima, job, arricchimento, full text, dettaglio, esportazione, quote, impostazioni e token API. I job si creano, duplicano e modificano con una procedura guidata in cinque passi e si rieseguono dall'inizio; le cartelle si scelgono con «Sfoglia…». Un clic sull'intestazione di una tabella ordina per quella colonna (un secondo clic inverte il verso); trascinando il bordo destro dell'intestazione si cambia la larghezza. I dialoghi sono finestre vere e spostabili; il resto dell'interfaccia non viene sfocato né scurito. Il layout si adatta ai gestori di finestre a tassellatura. Le impostazioni si applicano subito, senza riavvio; dal menu Aiuto si può lanciare la verifica delle API. Opzioni: `--profile`, `--remote`, `--token`.
 
 **API** — REST/JSON con eventi SSE per l'avanzamento dei task e specifica OpenAPI incorporata in `/api/v1/openapi.yaml`:
 
@@ -150,7 +154,16 @@ scopuseye job dir 1 /dati/elixir/pangenoma     # cambia la cartella (senza perco
 | `ris` | Zotero, Mendeley, EndNote |
 | `csljson` | Zotero, pandoc, citeproc |
 - I file già scaricati non vengono spostati quando si cambia cartella.
-- GUI: campo «Cartella di output» nel dialogo del nuovo job e pulsante «Cartella di output…» nella scheda Job. TUI: campo nel modulo del nuovo job.
+- GUI: passo «Output» della procedura guidata e pulsante «Cartella di output…» nella scheda Job, entrambi con «Sfoglia…». TUI: passo «Output» della procedura guidata e tasto `o`, con `Ctrl+O` per sfogliare.
+
+Modificare, copiare e rieseguire un job:
+
+```
+scopuseye job edit 1 --name pan-2 --formats csv,ris        # solo i campi indicati
+scopuseye job edit 1 --years 2010-2025                      # nuova definizione: l'estrazione ricomincia
+scopuseye job dup 1 --name pan-copia                        # stessa query, cartella e formati
+scopuseye job rerun 1 --wait                                # di nuovo dall'inizio; i documenti già trovati restano
+```
 - Con il server API le cartelle sono relative a una radice (`serve --output-root`, o `output_root` nella sezione `[server]`, default `<data_dir>/output`): un client remoto non può far scrivere il server fuori da lì, e le risposte non mostrano percorsi assoluti del server.
 
 ## Full text (PDF/XML)
@@ -235,7 +248,7 @@ scopuseye — Guido Cauli.
 
 A client for the Scopus and Elsevier APIs built for **massive, resumable bibliographic extraction**: searches in native Scopus query syntax, abstracts, reference lists and PDF/XML full text where your access allows it. One Go core, four interfaces: command line, terminal UI (TUI), graphical UI (GUI) and a REST API.
 
-> **Status: 0.5.0, first release ([download](https://github.com/guidocauli/scopuseye/releases/latest)).** Parsers and flows are verified against a simulated Scopus server shipped in this repo (`internal/mockscopus`); they have not yet been exercised against the real Elsevier APIs. See [Known limitations](#known-limitations).
+> **Status: 0.6.0-dev, in development; latest release 0.5.0 ([download](https://github.com/guidocauli/scopuseye/releases)).** Parsers and flows are verified against a simulated Scopus server shipped in this repo (`internal/mockscopus`); they have not yet been exercised against the real Elsevier APIs. See [Known limitations](#known-limitations).
 
 ## Why
 
@@ -249,6 +262,10 @@ Pulling tens of thousands of records out of Scopus with ad hoc scripts means fig
 - **Full text**: PDF and XML from Elsevier (ScienceDirect) for resources your institution is entitled to, falling back to the open-access versions reported by Unpaywall. PDFs are validated and stored with a SHA-256.
 - **Quotas** read from `X-RateLimit-*` headers and persisted: when exhausted the job pauses (or waits for the reset with `--wait`).
 - **Export** to JSONL, JSON, CSV, TSV, Excel (.xlsx), BibTeX, RIS and CSL-JSON, several formats at once; each job can list formats that are rewritten automatically into its folder on every update.
+- **Editable, duplicable, re-runnable jobs**: change name, query, view, years, folder and formats (changing the definition restarts the extraction; documents stay in the archive), copy a job into a new one, and run it again from the start without duplicating documents already found.
+- **Job wizard** in TUI and GUI to create, duplicate and edit jobs: query with a result count, extraction, cost, folder and formats, summary.
+- **Folder picker** in TUI and GUI; against a remote server it browses the server folders under its data root.
+- **Lists sortable by column** in TUI and GUI; in the GUI columns are resized by dragging the header edge, and widths and sort order persist across sessions.
 - **Four interfaces** on one core: CLI, TUI, GUI and a REST API with SSE events and an OpenAPI spec.
 - **Local or remote**: the TUI and GUI can work against a scopuseye server over the network.
 - **Institutional token** (`insttoken`) support for use outside your institution's network.
@@ -318,15 +335,15 @@ scopuseye export --job 1 -f bibtex -o pan.bib
 
 Suggested first run against the real APIs: `scopuseye selftest` (about four calls: search, record parsing, abstract with references, Elsevier full-text access, Unpaywall; `--save DIR` keeps the raw responses for diagnosis). Then `enrich --limit 5`, `fetch --dry-run` and `fetch --limit 20`.
 
-Run `scopuseye` with no arguments for the command list. Main ones: `search`, `estimate`, `job new|list|status|run|rm`, `enrich`, `fetch`, `show <eid|doi>`, `export`, `stats`, `quota [--refresh|--forget]`, `selftest`, `tui`, `serve`, `token add|list|rm`. (Command output and messages are in Italian.)
+Run `scopuseye` with no arguments for the command list. Main ones: `search`, `estimate`, `job new|list|status|run|edit|dup|rerun|dir|formats|rm`, `enrich`, `fetch`, `show <eid|doi>`, `export`, `stats`, `quota [--refresh|--forget]`, `selftest`, `tui`, `serve`, `token add|list|rm`. (Command output and messages are in Italian.)
 
 ## Interfaces
 
 The core (`internal/service`) exposes a single `Backend` interface, implemented locally and by an HTTP client: the CLI, TUI, GUI and API all use it the same way.
 
-**TUI** — `scopuseye tui`. Tabs for Jobs, Documents, Search and Status. It covers day-to-day work: new jobs (optionally started at once), enrichment and full text with their options, output folder, export, document filters and sorting (also per job), detail view with abstract and references, saving full text, estimates and view choice in search, quotas and tasks with their log. `?` lists every key; the mouse scrolls lists and switches tabs. Quitting with tasks running asks for confirmation (locally they are interrupted, resumably). Against a remote server: `SCOPUSEYE_TOKEN=... scopuseye tui --remote https://host:8480` (exports and files are saved on the local computer).
+**TUI** — `scopuseye tui`. Tabs for Jobs, Documents, Search and Status. It covers day-to-day work: new jobs through a wizard, editing (`m`), copying (`c`) and re-running (`R`), enrichment and full text with their options, output folder, export, document filters and sorting (also per job), detail view with abstract and references, saving full text, estimates and view choice in search, quotas and tasks with their log. Every list sorts by column: `s` moves to the next column, `S` reverses the order, or click the header. In folder fields `Ctrl+O` opens the folder picker. `?` lists every key; the mouse scrolls lists and switches tabs. Quitting with tasks running asks for confirmation (locally they are interrupted, resumably). Against a remote server: `SCOPUSEYE_TOKEN=... scopuseye tui --remote https://host:8480` (exports and files are saved on the local computer).
 
-**GUI** — `scopuseye-gui`. Reaches every CLI function except starting the server: search, estimate, jobs, enrichment, full text, document detail, export, quotas, settings and API tokens. Dialogs are real, movable windows; the rest of the interface is never blurred or dimmed. The layout adapts to tiling window managers. Settings apply immediately, without a restart; the Help menu can run the API check. Options: `--profile`, `--remote`, `--token`. The interface language is Italian.
+**GUI** — `scopuseye-gui`. Reaches every CLI function except starting the server: search, estimate, jobs, enrichment, full text, document detail, export, quotas, settings and API tokens. Jobs are created, duplicated and edited with a five-step wizard and can be re-run from the start; folders are chosen with "Sfoglia…" (Browse). Clicking a table header sorts by that column (a second click reverses it); dragging the right edge of a header resizes the column. Dialogs are real, movable windows; the rest of the interface is never blurred or dimmed. The layout adapts to tiling window managers. Settings apply immediately, without a restart; the Help menu can run the API check. Options: `--profile`, `--remote`, `--token`. The interface language is Italian.
 
 **API** — REST/JSON with SSE events for task progress and an embedded OpenAPI spec at `/api/v1/openapi.yaml`:
 
@@ -361,7 +378,16 @@ scopuseye job dir 1 /data/elixir/pangenome     # change it (no path: back to the
 | `ris` | Zotero, Mendeley, EndNote |
 | `csljson` | Zotero, pandoc, citeproc |
 - Files already downloaded are not moved when the folder changes.
-- GUI: an "output folder" field in the new-job dialog and a button in the Jobs tab. TUI: a field in the new-job form.
+- GUI: the "Output" step of the job wizard and the output-folder button in the Jobs tab, both with "Sfoglia…" (Browse). TUI: the "Output" step of the wizard and the `o` key, with `Ctrl+O` to browse.
+
+Editing, copying and re-running a job:
+
+```
+scopuseye job edit 1 --name pan-2 --formats csv,ris        # only the given fields
+scopuseye job edit 1 --years 2010-2025                      # new definition: the extraction restarts
+scopuseye job dup 1 --name pan-copy                         # same query, folder and formats
+scopuseye job rerun 1 --wait                                # from the start again; documents already found stay
+```
 - With the API server, folders are relative to a root (`serve --output-root`, or `output_root` in the `[server]` section, default `<data_dir>/output`): a remote client cannot make the server write outside it, and responses never show absolute server paths.
 
 ## Full text (PDF/XML)

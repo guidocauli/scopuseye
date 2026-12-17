@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -51,7 +52,7 @@ func jobID(s string) (int64, error) {
 
 func cmdJob(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("job: sottocomando richiesto (new|list|status|run|dir|formats|rm)")
+		return errors.New("job: sottocomando richiesto (new|list|status|run|edit|dup|rerun|dir|formats|rm)")
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
@@ -100,7 +101,11 @@ func cmdJob(ctx context.Context, args []string) error {
 		if j == nil {
 			return fmt.Errorf("job %d inesistente", id)
 		}
-		fmt.Printf("job %d  %s\nquery:  %s\nvista:  %s   split: %s\nstato:  %s", j.ID, j.Name, j.Query, j.View, j.Split, j.Status)
+		split := j.Split
+		if j.Split == "year" && j.YearFrom > 0 {
+			split = fmt.Sprintf("year (%d-%d)", j.YearFrom, j.YearTo)
+		}
+		fmt.Printf("job %d  %s\nquery:  %s\nvista:  %s   split: %s\nstato:  %s", j.ID, j.Name, j.Query, j.View, split, j.Status)
 		if !j.ResumeAt.IsZero() {
 			fmt.Printf("  (riprendibile dal %s)", j.ResumeAt.Local().Format("Mon 02 Jan 15:04"))
 		}
@@ -209,6 +214,61 @@ func cmdJob(ctx context.Context, args []string) error {
 		j, _ := a.st.GetJob(id)
 		fmt.Printf("job %d: esportazione automatica in %s (%s) a ogni aggiornamento\n", id, svc.JobExportDir(j), strings.Join(f, ", "))
 		return nil
+	case "edit":
+		return jobEdit(ctx, rest)
+	case "dup":
+		fs, prof := newFlags("job dup")
+		name := fs.String("name", "", "nome della copia (default: <nome> (copia))")
+		run := fs.Bool("run", false, "esegue subito la copia")
+		wait := fs.Bool("wait", false, "con --run: attende il reset della quota")
+		pos, err := parse(fs, rest)
+		if err != nil || len(pos) != 1 {
+			return errors.New("job dup <id> [--name NOME] [--run [--wait]]")
+		}
+		id, err := jobID(pos[0])
+		if err != nil {
+			return err
+		}
+		a, err := openApp(*prof, *run)
+		if err != nil {
+			return err
+		}
+		defer a.close()
+		svc := localSvc(a)
+		nid, err := svc.DuplicateJob(ctx, id, service.DuplicateJobReq{Name: *name})
+		svc.Close()
+		if err != nil {
+			return err
+		}
+		fmt.Printf("job %d creato come copia del job %d\n", nid, id)
+		if !*run {
+			return nil
+		}
+		return autoExport(ctx, a, nid, a.engine(*wait).RunJob(ctx, nid))
+	case "rerun":
+		fs, prof := newFlags("job rerun")
+		wait := fs.Bool("wait", false, "a quota esaurita attende il reset")
+		pos, err := parse(fs, rest)
+		if err != nil || len(pos) != 1 {
+			return errors.New("job rerun <id> [--wait]  (ricomincia dall'inizio; i documenti già trovati restano)")
+		}
+		id, err := jobID(pos[0])
+		if err != nil {
+			return err
+		}
+		a, err := openApp(*prof, true)
+		if err != nil {
+			return err
+		}
+		defer a.close()
+		svc := localSvc(a)
+		err = svc.ResetJob(ctx, id)
+		svc.Close()
+		if err != nil {
+			return err
+		}
+		fmt.Printf("job %d riportato all'inizio\n", id)
+		return autoExport(ctx, a, id, a.engine(*wait).RunJob(ctx, id))
 	case "rm":
 		fs, prof := newFlags("job rm")
 		pos, err := parse(fs, rest)
@@ -264,6 +324,85 @@ func setOutputDir(ctx context.Context, a *app, id int64, dir string) (string, er
 	svc := service.New(a.st, nil, nil, a.cfg.FilesDir())
 	defer svc.Close()
 	return svc.SetJobOutputDir(ctx, id, dir)
+}
+
+// jobEdit modifica solo i campi indicati sulla riga di comando.
+func jobEdit(ctx context.Context, args []string) error {
+	fs, prof := newFlags("job edit")
+	name := fs.String("name", "", "nuovo nome")
+	query := fs.String("query", "", "nuova query (ricomincia l'estrazione)")
+	view := fs.String("view", "", "STANDARD|COMPLETE (ricomincia l'estrazione)")
+	split := fs.String("split", "", "none|year (ricomincia l'estrazione)")
+	years := fs.String("years", "", "intervallo anni per la divisione per anno, es. 2015-2024")
+	out := fs.String("out", "", "cartella di output (\"\" = predefinita)")
+	formats := fs.String("formats", "", "formati di esportazione automatica (\"\" = nessuno)")
+	pos, err := parse(fs, args)
+	if err != nil || len(pos) != 1 {
+		return errors.New("job edit <id> [--name] [--query] [--view] [--split] [--years A-B] [--out DIR] [--formats F]")
+	}
+	id, err := jobID(pos[0])
+	if err != nil {
+		return err
+	}
+	var req service.EditJobReq
+	var ferr error
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "name":
+			req.Name = name
+		case "query":
+			req.Query = query
+		case "view":
+			req.View = view
+		case "split":
+			req.Split = split
+		case "years":
+			from, to, err := parseYears(*years)
+			if err != nil {
+				ferr = err
+			}
+			req.YearFrom, req.YearTo = &from, &to
+			if req.Split == nil && from > 0 {
+				y := "year"
+				req.Split = &y
+			}
+		case "out":
+			d := ""
+			if *out != "" {
+				d, ferr = absDir(*out)
+			}
+			req.OutputDir = &d
+		case "formats":
+			f := []string{}
+			if *formats != "" {
+				f = strings.Split(*formats, ",")
+			}
+			req.ExportFormats = &f
+		}
+	})
+	if ferr != nil {
+		return ferr
+	}
+	if req == (service.EditJobReq{}) {
+		return errors.New("job edit: nessuna modifica indicata")
+	}
+	a, err := openApp(*prof, false)
+	if err != nil {
+		return err
+	}
+	defer a.close()
+	svc := localSvc(a)
+	defer svc.Close()
+	res, err := svc.EditJob(ctx, id, req)
+	if err != nil {
+		return err
+	}
+	if res.Restarted {
+		fmt.Printf("job %d modificato: la definizione è cambiata, l'estrazione ricomincia (%d parti; i documenti restano nell'archivio)\n", id, res.Job.Parts)
+	} else {
+		fmt.Printf("job %d modificato\n", id)
+	}
+	return nil
 }
 
 func jobNew(ctx context.Context, args []string) error {

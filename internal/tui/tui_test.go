@@ -154,18 +154,31 @@ func TestFullFlow(t *testing.T) {
 	r := newRig(t, 12)
 	r.wantView("Nessun job")
 
-	// nuovo job tramite il form
+	// nuovo job con la procedura guidata
 	r.key("n")
 	r.wantView("Nuovo job")
+	r.wantView("Passo 1 di 5")
 	r.typ("TITLE(x)")
+	r.send(tea.KeyMsg{Type: tea.KeyCtrlT}) // conta i risultati
+	r.wantView("12 risultati.")
 	r.key("tab")
 	r.typ("prova")
-	r.key("enter") // → anno da
-	r.key("enter") // → anno a
-	r.key("enter") // → vista
-	r.key("enter") // → cartella di output
-	r.key("enter") // → formati
-	r.key("enter") // → avvia subito
+	r.key("enter") // → passo Estrazione
+	r.wantView("Passo 2 di 5")
+	r.key("right") // vista COMPLETE
+	r.send(tea.KeyMsg{Type: tea.KeyPgDown})
+	r.wantView("Passo 3 di 5")
+	r.wantView("12 risultati.\nEstrazione (COMPLETE)")
+	r.key("esc") // indietro e di nuovo avanti: i valori restano
+	r.wantView("Passo 2 di 5")
+	r.send(tea.KeyMsg{Type: tea.KeyPgDown})
+	r.key("enter") // → Output
+	r.wantView("Passo 4 di 5")
+	r.key("enter")
+	r.key("enter") // → Riepilogo
+	r.wantView("Passo 5 di 5")
+	r.wantView("Query: TITLE(x)")
+	r.key("space") // non avviare subito
 	r.key("enter") // crea
 	if jobs, _ := r.svc.Jobs(context.Background()); len(jobs) != 1 || jobs[0].Name != "prova" || jobs[0].Split != "none" || jobs[0].View != "COMPLETE" {
 		t.Fatalf("job creato male: %+v", jobs)
@@ -217,9 +230,14 @@ func TestFullFlow(t *testing.T) {
 	}
 	r.key("x") // azzera
 	r.key("s")
-	if r.m.dq.Sort != "cited" {
+	if r.m.dq.Sort != "creator" {
 		t.Fatalf("ordinamento: %q", r.m.dq.Sort)
 	}
+	r.key("S")
+	if r.m.dq.Sort != "-creator" {
+		t.Fatalf("verso opposto: %q", r.m.dq.Sort)
+	}
+	r.wantView("PRIMO AUTORE▼")
 	r.key("p")
 	if r.m.dq.HasPDF != "yes" {
 		t.Fatal("filtro pdf")
@@ -245,13 +263,30 @@ func TestFullFlow(t *testing.T) {
 
 func TestErrorDialogAndConfirm(t *testing.T) {
 	r := newRig(t, 3)
-	// query vuota nel form → errore dal servizio, finestra chiusa con Invio
+	// query vuota: la procedura guidata non va avanti
 	r.key("n")
-	for i, n := 0, len(r.m.fm.fields); i < n; i++ {
-		r.key("enter")
+	r.key("enter")
+	r.key("enter")
+	r.wantView("scrivi la query")
+	if r.m.fm.step != 0 {
+		t.Fatal("passo successivo con la query vuota")
 	}
+	// anni non validi: si resta sul passo Estrazione
+	r.typ("TITLE(x)")
+	r.send(tea.KeyMsg{Type: tea.KeyPgDown})
+	r.key("down")
+	r.key("space") // dividi per anno, senza anni
+	r.send(tea.KeyMsg{Type: tea.KeyPgDown})
+	r.wantView("servono l'anno iniziale")
+	r.key("space") // niente divisione
+	r.send(tea.KeyMsg{Type: tea.KeyPgDown})
+	r.send(tea.KeyMsg{Type: tea.KeyPgDown})
+	// cartella relativa: rifiutata dal servizio → finestra d'errore
+	r.typ("relativa")
+	r.send(tea.KeyMsg{Type: tea.KeyPgDown})
+	r.key("ctrl+s")
 	if r.m.errDlg == "" {
-		t.Fatal("errore atteso per query vuota")
+		t.Fatal("errore atteso per la cartella relativa")
 	}
 	v := r.view()
 	if !strings.Contains(v, "Errore") || !strings.Contains(v, "Invio per chiudere") {

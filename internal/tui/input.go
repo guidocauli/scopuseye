@@ -15,6 +15,9 @@ func newInput(label, v string) input { r := []rune(v); return input{label: label
 
 func (in *input) String() string { return string(in.val) }
 
+// set sostituisce il contenuto e porta il cursore in fondo.
+func (in *input) set(v string) { in.val = []rune(v); in.pos = len(in.val) }
+
 // handle gestisce un tasto; restituisce true se l'ha consumato.
 func (in *input) handle(k tea.KeyMsg) bool {
 	switch k.Type {

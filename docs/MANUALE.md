@@ -7,7 +7,7 @@ lang: it
 
 # scopuseye — Manuale d'uso
 
-Versione del programma: 0.5.0. Questo manuale accompagna il lettore dall'installazione al primo job completo, poi descrive ogni funzione in dettaglio. Il [capitolo 17](#17-riferimento-rapido) riassume tutti i comandi.
+Versione del programma: 0.6.0-dev. Questo manuale accompagna il lettore dall'installazione al primo job completo, poi descrive ogni funzione in dettaglio. Il [capitolo 17](#17-riferimento-rapido) riassume tutti i comandi.
 
 ## Indice
 
@@ -337,6 +337,8 @@ scopuseye job new 'TITLE-ABS-KEY(pangenome)' --name pangenoma \
 
 Il comando stampa il numero del job (qui `1`).
 
+Dalla TUI (tasto **n**) o dalla GUI (*Nuovo job…*) lo stesso si fa con la **procedura guidata**, che porta passo per passo da query, conteggio e stima del costo fino alla scelta della cartella con il selettore (capitoli 12 e 13).
+
 ### Passo 5 — Eseguire il job
 
 ```
@@ -532,7 +534,7 @@ Nella cartella del job finiscono:
 - il full text: `<cartella>/<anno>/<doi>.pdf` (o `.xml`); `nd/` per i documenti senza anno;
 - le esportazioni senza `-o`: `<cartella>/job-N.<estensione>`.
 
-Senza cartella il full text va in `<data_dir>/files` e le esportazioni automatiche in `<data_dir>/exports/job-N`. Cambiando cartella i file già scaricati non vengono spostati.
+Senza cartella il full text va in `<data_dir>/files` e le esportazioni automatiche in `<data_dir>/exports/job-N`. Cambiando cartella i file già scaricati non vengono spostati. Nella TUI e nella GUI la cartella si sceglie con il selettore (12.5 e 13.2).
 
 ### 7.8 Formati di esportazione automatica
 
@@ -542,6 +544,40 @@ scopuseye job formats 1                # disattiva
 ```
 
 I formati scelti vengono riscritti nella cartella del job a fine estrazione, arricchimento e download che riguardano il job (anche se l'operazione si è fermata per la quota), così i file sono sempre allineati con l'archivio. I formati disponibili sono nel capitolo 10.
+
+### 7.9 Modificare un job
+
+```
+scopuseye job edit 1 --name pangenoma-2             # solo il nome
+scopuseye job edit 1 --out /dati/pan --formats ris  # cartella e formati
+scopuseye job edit 1 --years 2010-2025              # nuova divisione per anno
+scopuseye job edit 1 --query 'TITLE(pangenome)' --view COMPLETE
+```
+
+Cambiano solo i campi indicati (`--out ""` torna alla cartella predefinita, `--formats ""` toglie l'esportazione automatica). Due tipi di modifica:
+
+- **nome, cartella, formati**: il job resta com'è, con i suoi documenti e il suo stato;
+- **query, vista, divisione o anni** (la *definizione*): l'estrazione **ricomincia da zero**. Le parti vengono ricreate e i documenti già scaricati escono dal job; restano però nell'archivio, con abstract, riferimenti e full text, e rientrano nel job quando vengono ritrovati, senza costare di nuovo l'arricchimento o il download.
+
+La definizione non si può cambiare mentre il job è in esecuzione: prima lo si ferma.
+
+### 7.10 Duplicare un job
+
+```
+scopuseye job dup 1                         # nome: "<nome> (copia)"
+scopuseye job dup 1 --name variante --run   # e lo esegue subito
+```
+
+La copia ha la stessa query, vista, divisione, cartella di output e formati, e parte da zero. È il modo più rapido per provare una variante (un'altra vista, altri anni) senza toccare l'originale: nella procedura guidata della TUI e della GUI la copia si può modificare prima di crearla.
+
+### 7.11 Rieseguire un job
+
+```
+scopuseye job rerun 1          # ricomincia dall'inizio ed esegue
+scopuseye job rerun 1 --wait   # e attende il rinnovo della quota se serve
+```
+
+Serve ad aggiornare un job già completato, ad esempio per raccogliere le pubblicazioni uscite nel frattempo. Cursori e contatori ripartono da zero; i documenti già nel job restano e quelli ritrovati non vengono duplicati. Il costo è quello di una nuova estrazione (quota Search); arricchimenti e full text già fatti non si ripetono.
 
 ---
 
@@ -759,8 +795,11 @@ Si passa da una all'altra con **1**, **2**, **3**, **4**, con **Tab** o con un c
 |---|---|
 | ↑ ↓ (o j k), g G | muovi, inizio, fine |
 | Invio | dettaglio del job (parti, statistiche, cartella, formati) |
-| n | nuovo job (modulo) |
+| n | nuovo job (procedura guidata) |
+| m | modifica il job (procedura guidata) |
+| c | duplica il job (procedura guidata) |
 | x | avvia o riprendi |
+| R | riesegui dall'inizio (con conferma) |
 | e | arricchimento (modulo con le opzioni) |
 | f | full text (modulo con formati, fonti, ritenta) |
 | o | cartella di output |
@@ -768,14 +807,13 @@ Si passa da una all'altra con **1**, **2**, **3**, **4**, con **Tab** o con un c
 | w | esporta su un file |
 | d | elimina (con conferma) |
 
-Gli stessi tasti funzionano nel dettaglio del job.
+Gli stessi tasti funzionano nel dettaglio del job; lì **s** e **S** ordinano la tabella delle parti.
 
 **2 Documenti** — l'archivio, 200 documenti per pagina.
 
 | Tasto | Azione |
 |---|---|
 | / | cerca nel testo (titolo, autore, fonte, DOI, abstract) |
-| s | cambia ordinamento (citazioni, anno, titolo) |
 | c | citazioni minime (10, 100, 1000) |
 | a | solo arricchiti / non arricchiti / tutti |
 | p | con PDF / senza / tutti |
@@ -786,6 +824,8 @@ Gli stessi tasti funzionano nel dettaglio del job.
 | w | esporta |
 
 Nel **dettaglio del documento**: ↑ ↓ PgSu PgGiù scorrono, **s** salva il full text su un file, **Esc** torna indietro.
+
+**Ordinare gli elenchi.** Tutti gli elenchi (job, parti, documenti, risultati della ricerca, task) si ordinano per colonna. **s** passa alla colonna successiva, **S** inverte il verso; con il mouse basta un clic sull'intestazione della colonna (un secondo clic inverte il verso). La colonna ordinata è evidenziata con ▲ (crescente) o ▼ (decrescente). I documenti sono ordinati dall'archivio, quindi l'ordine vale per tutte le pagine; negli altri elenchi la selezione resta sull'elemento scelto anche quando l'ordine cambia.
 
 **3 Cerca** — ricerche al volo, senza salvare.
 
@@ -810,20 +850,47 @@ Nel **dettaglio del documento**: ↑ ↓ PgSu PgGiù scorrono, **s** salva il fu
 
 ### 12.3 I moduli
 
-Nuovo job, arricchimento, full text, esportazione e cartella si compilano in moduli:
+Arricchimento, full text, esportazione e cartella si compilano in moduli:
 
 - **Tab** / ↑ ↓: campo successivo / precedente;
-- ← → o **spazio**: cambia una scelta; **spazio**: attiva una casella;
+- ← → o **spazio**: cambia una scelta; **spazio**: attiva una casella; nelle scelte multiple ← → scelgono l'opzione e **spazio** la attiva;
 - **Invio**: campo successivo, sull'ultimo conferma; **Ctrl+S**: conferma da qualunque campo;
+- **Ctrl+O** nei campi cartella o file: apre il selettore di cartelle (12.5);
 - **Esc**: annulla.
 
 Un valore non valido (ad esempio un anno non numerico) viene segnalato nel modulo, che resta aperto.
 
-### 12.4 Uscire
+### 12.4 La procedura guidata dei job
+
+Nuovo job (**n**, anche da **Cerca** con **n**), modifica (**m**) e copia (**c**) usano la stessa procedura in cinque passi, indicati in alto:
+
+1. **Query**: query e nome. **Ctrl+T** conta i risultati con una sola chiamata.
+2. **Estrazione**: vista STANDARD o COMPLETE, divisione per anno con anno iniziale e finale.
+3. **Costo**: stima automatica di chiamate e settimane di quota per estrazione e arricchimento.
+4. **Output**: cartella di output (**Ctrl+O** per sfogliare) e formati di esportazione automatica.
+5. **Riepilogo**: tutto ciò che si è scelto; per un job nuovo la casella *Avvia subito*, per una modifica *Esegui di nuovo dall'inizio dopo il salvataggio*.
+
+**Invio** (sull'ultimo campo) o **PgGiù** vanno al passo successivo, **Esc** o **PgSu** al precedente (al primo passo Esc annulla); all'ultimo passo **Invio** o **Ctrl+S** confermano. Ogni passo controlla i suoi valori prima di proseguire. Tornando indietro i valori già inseriti restano.
+
+In modifica, se cambiano query, vista o divisione, il riepilogo avvisa che l'estrazione ricomincerà da zero (7.9). In modifica vengono salvati solo i campi cambiati.
+
+### 12.5 Il selettore di cartelle
+
+Si apre con **Ctrl+O** da un campo cartella o file. In alto c'è la cartella corrente, sotto le sue sottocartelle:
+
+- ↑ ↓ scelgono la riga; **Invio** (o →) apre la cartella evidenziata;
+- la prima riga, `✓ usa questa cartella`, con **Invio**: sceglie la cartella corrente;
+- la riga `↑ cartella superiore`, oppure ← o Backspace: sale di un livello;
+- **n**: nuova sottocartella; si scrive il nome e la si sceglie (viene creata quando la si usa);
+- **Esc**: annulla.
+
+Per i file (esportazione, salvataggio del full text) si sceglie la cartella e il nome del file viene aggiunto da solo. Con un server remoto le cartelle di output dei job sono quelle del server, sotto la sua radice dei dati; i file esportati invece si salvano sul computer locale e il selettore mostra le cartelle locali.
+
+### 12.6 Uscire
 
 **q** (o Ctrl+C). Se ci sono task in corso la TUI chiede conferma: uscendo vengono interrotti, ma lo stato è salvato e si riprendono.
 
-### 12.5 Su un server remoto
+### 12.7 Su un server remoto
 
 ```
 export SCOPUSEYE_TOKEN=se_...
@@ -850,11 +917,29 @@ Se manca la API key la GUI si apre in **sola consultazione**: si possono sfoglia
 
 Quattro schede (**Job**, **Documenti**, **Cerca**, **Stato**) e una barra di stato in basso. I dialoghi sono finestre vere: si spostano e ridimensionano, e la finestra principale resta nitida. Invio chiude i messaggi d'errore; le azioni che cancellano o sovrascrivono richiedono un clic sul pulsante (Invio non basta).
 
+**Tabelle.** Un clic sull'intestazione di una colonna ordina la tabella per quella colonna; un secondo clic inverte il verso. La colonna ordinata ha ▲ o ▼ accanto al titolo. Per cambiare la larghezza di una colonna si trascina il bordo destro della sua intestazione (la linea sottile; il puntatore diventa una doppia freccia). Ordinamento e larghezze di ogni tabella restano alla riapertura del programma. Nella scheda Documenti l'ordinamento è fatto dall'archivio e vale per tutte le pagine.
+
+**Scegliere una cartella.** Accanto ai campi cartella e file c'è *Sfoglia…*, che apre il selettore: in alto la cartella corrente (si può anche scrivere un percorso e premere Invio), *Su* e *Home* (con un server remoto *Radice*), sotto le sottocartelle (un clic ne apre una). *Usa questa cartella* sceglie la cartella corrente; *Nuova cartella…* ne chiede il nome e la sceglie (viene creata quando la si usa). Con un server remoto le cartelle di output dei job sono quelle del server, sotto la sua radice dei dati.
+
 ### 13.3 Scheda Job
 
-Pulsanti: *Nuovo job…*, *Avvia / riprendi*, *Arricchisci…*, *Full text…*, *Cartella di output…*, *Esportazione…*, *Elimina…*, *Aggiorna*.
+Pulsanti: *Nuovo job…*, *Modifica…*, *Duplica…*, *Avvia / riprendi*, *Riesegui…*, *Arricchisci…*, *Full text…*, *Cartella di output…*, *Esportazione…*, *Elimina…*, *Aggiorna*.
 
-**Creare un job**: *Nuovo job…* → nome, query, vista, divisione per anno, cartella di output, formati di esportazione automatica → *Stima* per il costo → *Crea* oppure *Crea e avvia*.
+**Creare un job**: *Nuovo job…* apre la procedura guidata, con i passi in alto e i pulsanti *Indietro* e *Avanti* in basso:
+
+1. **Query**: query e nome; *Conta i risultati* li conta con una chiamata.
+2. **Estrazione**: vista STANDARD o COMPLETE (con la spiegazione) e divisione per anno.
+3. **Costo**: la stima compare da sola; *Ricalcola* la ripete.
+4. **Output**: cartella di output con *Sfoglia…* e formati di esportazione automatica.
+5. **Riepilogo**: le scelte fatte e la casella *Avvia subito l'estrazione* → *Crea*.
+
+Invio, quando il cursore non è in un campo di testo, passa al passo successivo. Un valore mancante o non valido viene segnalato prima di proseguire.
+
+**Modifica…** apre la stessa procedura con i valori del job selezionato; all'ultimo passo *Salva*. Se cambiano query, vista o divisione, il riepilogo avvisa che l'estrazione ricomincia da zero (7.9) e Invio non basta per confermare: serve il clic su *Salva*. La casella *Esegui di nuovo dall'inizio dopo il salvataggio* riesegue il job subito.
+
+**Duplica…** apre la procedura con i valori del job e il nome «(copia)»: si può cambiare qualunque cosa prima di *Crea la copia*.
+
+**Riesegui…** chiede conferma e riesegue il job dall'inizio (7.11).
 
 Selezionando un job, sotto compaiono il dettaglio (stato, query, statistiche, cartella, formati, eventuali errori o la data di ripresa dopo la quota) e la tabella delle parti.
 
@@ -862,7 +947,7 @@ Selezionando un job, sotto compaiono il dettaglio (stato, query, statistiche, ca
 
 ### 13.4 Scheda Documenti
 
-Filtri in alto (testo, job, anni, citazioni minime, arricchiti, PDF, ordinamento) → *Applica*. In basso la paginazione, *Dettagli…* ed *Esporta…*. Il dettaglio mostra il testo completo (selezionabile e copiabile) e i pulsanti per salvare PDF o XML scaricati.
+Filtri in alto (testo, job, anni, citazioni minime, arricchiti, PDF) → *Applica*; l'ordine si sceglie con un clic sulle intestazioni. In basso la paginazione, *Dettagli…* ed *Esporta…*. Il dettaglio mostra il testo completo (selezionabile e copiabile) e i pulsanti per salvare PDF o XML scaricati.
 
 ### 13.5 Schede Cerca e Stato
 
@@ -938,9 +1023,17 @@ curl -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
 # avanzamento in diretta (SSE)
 curl -N -H "Authorization: Bearer $T" $S/tasks/t1/events
 curl -H "Authorization: Bearer $T" "$S/export?job=1&format=xlsx" -o job-1.xlsx
+# modifica (solo i campi indicati), copia, riesecuzione
+curl -X PATCH -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
+     -d '{"name":"pan-2","year_from":2010,"year_to":2025}' $S/jobs/1
+curl -X POST -H "Authorization: Bearer $T" $S/jobs/1/duplicate
+# reset, poi POST /tasks con job_run
+curl -X POST -H "Authorization: Bearer $T" $S/jobs/1/reset
+# sottocartelle sotto la radice
+curl -H "Authorization: Bearer $T" "$S/dirs?path=gruppo"
 ```
 
-La specifica completa (OpenAPI) è in `/api/v1/openapi.yaml`. Rotte principali: `/search`, `/estimate`, `/jobs`, `/jobs/{id}`, `/jobs/{id}/output_dir`, `/jobs/{id}/export_formats`, `/jobs/{id}/export`, `/tasks`, `/tasks/{id}/cancel`, `/tasks/{id}/events`, `/documents`, `/documents/{eid o doi}`, `/stats`, `/export`, `/files/{eid}/{pdf|xml}`, `/quota`.
+La specifica completa (OpenAPI) è in `/api/v1/openapi.yaml`. Rotte principali: `/search`, `/estimate`, `/jobs`, `/jobs/{id}` (GET, PATCH, DELETE), `/jobs/{id}/duplicate`, `/jobs/{id}/reset`, `/jobs/{id}/output_dir`, `/jobs/{id}/export_formats`, `/jobs/{id}/export`, `/tasks`, `/tasks/{id}/cancel`, `/tasks/{id}/events`, `/documents`, `/documents/{eid o doi}`, `/stats`, `/export`, `/files/{eid}/{pdf|xml}`, `/quota`, `/dirs`. In `/documents` il parametro `sort` accetta `year`, `cited`, `creator`, `title`, `source`, `doi`, `eid`, `enriched`, `pdf`, con `-` davanti per il verso decrescente.
 
 ### 14.5 Come servizio di sistema (Linux)
 
@@ -1038,6 +1131,9 @@ Le cartelle di output dei job vanno copiate a parte se sono fuori dalla cartella
 | `job run <id>` | esegue o riprende (`--wait`) |
 | `job dir <id> [DIR]` | cartella di output |
 | `job formats <id> [F]` | formati di esportazione automatica |
+| `job edit <id>` | modifica (`--name`, `--query`, `--view`, `--split`, `--years`, `--out`, `--formats`) |
+| `job dup <id>` | copia il job (`--name`, `--run`, `--wait`) |
+| `job rerun <id>` | ricomincia dall'inizio ed esegue (`--wait`) |
 | `job rm <id>` | elimina il job (i documenti restano) |
 | `enrich` | abstract e riferimenti (`--job`, `--min-cited`, `--years`, `--limit`, `--workers`, `--wait`) |
 | `fetch` | full text (`--job`, `--min-cited`, `--years`, `--limit`, `--workers`, `--pdf`, `--xml`, `--source`, `--retry`, `--dir`, `--dry-run`, `--wait`) |

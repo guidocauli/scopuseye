@@ -158,6 +158,14 @@ type Backend interface {
 	// ExportJob scrive i risultati del job nella sua cartella, nei formati
 	// indicati (nil = quelli del job); restituisce i file scritti.
 	ExportJob(ctx context.Context, id int64, formats []string) ([]string, error)
+	// EditJob modifica nome, definizione, cartella o formati di un job.
+	EditJob(ctx context.Context, id int64, r EditJobReq) (*EditJobResult, error)
+	// DuplicateJob copia un job (definizione, cartella, formati) in uno nuovo.
+	DuplicateJob(ctx context.Context, id int64, r DuplicateJobReq) (int64, error)
+	// ResetJob riporta un job all'inizio per eseguirlo di nuovo.
+	ResetJob(ctx context.Context, id int64) error
+	// ListDirs elenca le sottocartelle per scegliere una cartella di output.
+	ListDirs(ctx context.Context, path string) (*DirList, error)
 
 	StartTask(ctx context.Context, r TaskReq) (*TaskInfo, error)
 	Tasks(ctx context.Context) ([]TaskInfo, error)

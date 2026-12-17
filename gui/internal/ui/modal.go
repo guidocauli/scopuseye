@@ -156,8 +156,10 @@ func (a *App) confirm(title, text, yes string, action func()) {
 	m.Show()
 }
 
-// askText: richiesta di una riga di testo (es. percorso di salvataggio).
-func (a *App) askText(title, label, def, ok string, action func(string)) {
+// askPath: come askText per un percorso, con il pulsante «Sfoglia…».
+// backend: cartelle del backend (server remoto) invece di questo computer;
+// file, se non nil, fa del campo un file nella cartella scelta.
+func (a *App) askPath(title, label, def, ok string, backend bool, file func() string, action func(string)) {
 	e := widget.NewEntry()
 	e.SetText(def)
 	var m *modal
@@ -170,9 +172,11 @@ func (a *App) askText(title, label, def, ok string, action func(string)) {
 	cancel := widget.NewButton("Annulla", func() { m.Hide() })
 	go_ := widget.NewButton(ok, submit)
 	go_.Importance = widget.HighImportance
+	lbl := widget.NewLabel(label)
+	lbl.Wrapping = fyne.TextWrapWord
 	m = a.newModal(nil, title, container.NewBorder(nil,
 		container.NewHBox(layout.NewSpacer(), cancel, go_), nil, nil,
-		container.NewVBox(widget.NewLabel(label), e)), fyne.NewSize(520, 150))
+		container.NewVBox(lbl, a.dirEntry(func() fyne.Window { return m.W }, backend, e, file))), fyne.NewSize(600, 190))
 	m.Show()
 	m.W.Canvas().Focus(e)
 }

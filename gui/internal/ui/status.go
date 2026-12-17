@@ -11,26 +11,37 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/widget"
 
+	"github.com/guidocauli/scopuseye/internal/listsort"
 	"github.com/guidocauli/scopuseye/internal/service"
 )
 
 type statusTab struct {
-	a     *App
-	quota *widget.Label
-	stats *widget.Label
-	tasks []service.TaskInfo
-	selID string
-	table *widget.Table
-	log   *widget.Label
-	bCan  *widget.Button
-	tbusy atomic.Bool
-	ibusy atomic.Bool
-	lbusy atomic.Bool
+	a        *App
+	quota    *widget.Label
+	stats    *widget.Label
+	tasks    []service.TaskInfo
+	selID    string
+	table    *widget.Table
+	log      *widget.Label
+	bCan     *widget.Button
+	tbusy    atomic.Bool
+	ibusy    atomic.Bool
+	lbusy    atomic.Bool
+	sort     *tableSorter
+	selRow   int
+	reselect bool
 }
 
-func newStatusTab(a *App) *statusTab { return &statusTab{a: a} }
+func newStatusTab(a *App) *statusTab { return &statusTab{a: a, selRow: -1} }
 
-var taskCols = []string{"Task", "Tipo", "Job", "Stato", "Riepilogo"}
+var taskCols = []gcol{
+	{Title: "Task", Key: "id", W: 70},
+	{Title: "Tipo", Key: "kind", W: 120},
+	{Title: "Job", Key: "job", W: 70},
+	{Title: "Stato", Key: "status", W: 120},
+	{Title: "Avviato", Key: "started", W: 130, Desc0: true},
+	{Title: "Riepilogo", Key: "summary", W: 520},
+}
 
 func taskKindIT(k string) string {
 	switch k {
@@ -95,23 +106,19 @@ func (t *statusTab) content() fyne.CanvasObject {
 			case 3:
 				l.SetText(taskStatusIT(x.Status))
 			case 4:
+				l.SetText(x.Started.Local().Format("02/01 15:04:05"))
+			case 5:
 				l.SetText(strings.TrimSpace(x.Summary + " " + x.Error))
 			}
 		})
-	t.table.CreateHeader = func() fyne.CanvasObject { return widget.NewLabel("") }
-	t.table.UpdateHeader = func(id widget.TableCellID, o fyne.CanvasObject) {
-		l := o.(*widget.Label)
-		if id.Row < 0 && id.Col >= 0 && id.Col < len(taskCols) {
-			l.SetText(taskCols[id.Col])
-		} else {
-			l.SetText("")
-		}
-	}
-	for i, w := range []float32{70, 120, 60, 120, 600} {
-		t.table.SetColumnWidth(i, w)
-	}
+	t.sort = t.a.newTableSorter("tasks", t.table, taskCols, "started", true)
+	t.sort.OnSort = func() { t.sortTasks(); t.table.Refresh() }
 	t.table.OnSelected = func(id widget.TableCellID) {
 		if id.Row >= 0 && id.Row < len(t.tasks) {
+			t.selRow = id.Row
+			if t.reselect {
+				return
+			}
 			t.selID = t.tasks[id.Row].ID
 			t.log.SetText("")
 			t.updateCancel()
@@ -142,7 +149,7 @@ func (t *statusTab) content() fyne.CanvasObject {
 	)
 	bar := container.NewHScroll(container.NewHBox(t.bCan, bForget, bRef))
 	lower := container.NewBorder(widget.NewLabelWithStyle("Log del task selezionato", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), nil, nil, nil, container.NewVScroll(t.log))
-	return container.NewBorder(info, bar, nil, nil, container.NewVSplit(t.table, lower))
+	return container.NewBorder(info, bar, nil, nil, container.NewVSplit(t.sort.View(), lower))
 }
 
 func (t *statusTab) updateCancel() {
@@ -184,8 +191,8 @@ func (t *statusTab) refreshTasks() {
 			if err != nil {
 				return
 			}
-			sort.SliceStable(ts, func(i, j int) bool { return ts[i].Started.After(ts[j].Started) })
 			t.tasks = ts
+			t.sortTasks()
 			t.table.Refresh()
 			t.updateCancel()
 			if t.selID != "" {
@@ -282,4 +289,17 @@ func fmtTime(q service.QuotaInfo) string {
 		return "—"
 	}
 	return q.Reset.Local().Format("02/01 15:04")
+}
+
+// sortTasks ordina e mantiene l'evidenziazione sul task selezionato.
+func (t *statusTab) sortTasks() {
+	listsort.Sort(t.tasks, t.sort.Key, t.sort.Desc, listsort.Tasks)
+	for i, x := range t.tasks {
+		if x.ID == t.selID && t.selID != "" && i != t.selRow {
+			t.reselect = true
+			t.table.Select(widget.TableCellID{Row: i, Col: 0})
+			t.reselect = false
+			return
+		}
+	}
 }

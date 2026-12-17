@@ -14,6 +14,7 @@ import (
 
 	"github.com/guidocauli/scopuseye/internal/api"
 	"github.com/guidocauli/scopuseye/internal/config"
+	"github.com/guidocauli/scopuseye/internal/listsort"
 )
 
 // openSettings: profilo Elsevier (API key, insttoken, ...). Solo in locale:
@@ -112,22 +113,28 @@ func (a *App) openTokens() {
 			r := recs[id.Row]
 			l.SetText([]string{r.Name, r.Scope, r.Created.Local().Format("02/01/2006 15:04")}[id.Col])
 		})
-	table.CreateHeader = func() fyne.CanvasObject { return widget.NewLabel("") }
-	table.UpdateHeader = func(id widget.TableCellID, o fyne.CanvasObject) {
-		l := o.(*widget.Label)
-		if id.Row < 0 && id.Col >= 0 && id.Col < 3 {
-			l.SetText([]string{"Nome", "Permessi", "Creato"}[id.Col])
-		} else {
-			l.SetText("")
-		}
+	ts_ := a.newTableSorter("tokens", table, []gcol{
+		{Title: "Nome", Key: "name", W: 180}, {Title: "Permessi", Key: "scope", W: 100}, {Title: "Creato", Key: "created", W: 170, Desc0: true},
+	}, "name", false)
+	sortRecs := func() {
+		listsort.Sort(recs, ts_.Key, ts_.Desc, listsort.Cmps[api.TokenRec]{
+			"name":    func(x, y *api.TokenRec) int { return listsort.Text(x.Name, y.Name) },
+			"scope":   func(x, y *api.TokenRec) int { return listsort.Text(x.Scope, y.Scope) },
+			"created": func(x, y *api.TokenRec) int { return x.Created.Compare(y.Created) },
+		})
 	}
-	table.SetColumnWidth(0, 180)
-	table.SetColumnWidth(1, 90)
-	table.SetColumnWidth(2, 160)
+	sortRecs()
+	ts_.OnSort = func() {
+		sortRecs()
+		sel = -1
+		table.UnselectAll()
+		table.Refresh()
+	}
 	table.OnSelected = func(id widget.TableCellID) { sel = id.Row }
 
 	reload := func() {
 		recs, _ = ts.List()
+		sortRecs()
 		sel = -1
 		table.UnselectAll()
 		table.Refresh()
@@ -168,6 +175,6 @@ func (a *App) openTokens() {
 	bClose := widget.NewButton("Chiudi", func() { m.Hide() })
 	form := container.NewVBox(widget.NewSeparator(), container.NewBorder(nil, nil, nil, container.NewHBox(scope, bAdd), name), shown, hint)
 	m = a.newModal(nil, "Token API", container.NewBorder(nil,
-		container.NewVBox(form, container.NewHBox(bDel, layout.NewSpacer(), bClose)), nil, nil, table), fyne.NewSize(620, 460))
+		container.NewVBox(form, container.NewHBox(bDel, layout.NewSpacer(), bClose)), nil, nil, ts_.View()), fyne.NewSize(620, 460))
 	m.Show()
 }

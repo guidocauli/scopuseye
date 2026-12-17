@@ -93,6 +93,8 @@ components:
         query: { type: string }
         view: { type: string, enum: [STANDARD, COMPLETE] }
         split: { type: string, enum: [none, year] }
+        year_from: { type: integer, description: "con split year: primo anno" }
+        year_to: { type: integer, description: "con split year: ultimo anno" }
         status: { type: string, enum: [pending, running, paused_quota, paused, done, error] }
         error: { type: string }
         resume_at: { type: string, format: date-time }
@@ -239,9 +241,71 @@ paths:
     get:
       summary: Dettaglio job con partizioni e statistiche
       responses: { '200': { description: ok }, '404': { $ref: '#/components/responses/Error' } }
+    patch:
+      summary: Modifica un job
+      description: >-
+        I campi assenti restano invariati. Cambiare query, vista, divisione o anni
+        ricomincia l'estrazione da zero (restarted = true): le parti vengono
+        ricreate e i documenti tolti dal job restano nell'archivio. Un cambio di
+        definizione è rifiutato (409) mentre il job è in esecuzione.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: { type: string }
+                query: { type: string }
+                view: { type: string, enum: [STANDARD, COMPLETE] }
+                split: { type: string, enum: [none, year] }
+                year_from: { type: integer }
+                year_to: { type: integer }
+                output_dir: { type: string, description: "relativa alla radice dei dati del server; vuota = predefinita" }
+                export_formats: { type: array, items: { $ref: '#/components/schemas/Format' } }
+      responses:
+        '200':
+          description: job aggiornato
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  job: { $ref: '#/components/schemas/Job' }
+                  restarted: { type: boolean }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
     delete:
       summary: Elimina un job (i documenti restano)
       responses: { '204': { description: eliminato }, '409': { $ref: '#/components/responses/Error' } }
+  /jobs/{id}/duplicate:
+    parameters: [ { $ref: '#/components/parameters/JobId' } ]
+    post:
+      summary: Crea una copia del job (definizione, cartella e formati), in attesa
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: { type: string, description: "vuoto = <nome> (copia)" }
+      responses:
+        '201': { description: "creato", content: { application/json: { schema: { type: object, properties: { id: { type: integer } } } } } }
+        '404': { $ref: '#/components/responses/Error' }
+  /jobs/{id}/reset:
+    parameters: [ { $ref: '#/components/parameters/JobId' } ]
+    post:
+      summary: Riporta il job all'inizio per eseguirlo di nuovo
+      description: >-
+        Cursori e contatori ripartono da zero; i documenti già nel job restano
+        e quelli ritrovati non si duplicano. Per eseguirlo, POST /tasks con kind job_run.
+      responses:
+        '204': { description: "riportato all'inizio" }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
   /jobs/{id}/export_formats:
     parameters: [ { $ref: '#/components/parameters/JobId' } ]
     put:
@@ -274,6 +338,26 @@ paths:
                 formats: { type: array, items: { $ref: '#/components/schemas/Format' } }
       responses:
         '200': { description: "file scritti", content: { application/json: { schema: { type: object, properties: { files: { type: array, items: { type: string } } } } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /dirs:
+    get:
+      summary: Sottocartelle sotto la radice dei dati del server (per scegliere la cartella di output)
+      parameters:
+        - { name: path, in: query, schema: { type: string }, description: "relativo alla radice; vuoto = radice" }
+      responses:
+        '200':
+          description: elenco
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path: { type: string }
+                  parent: { type: string }
+                  top: { type: boolean }
+                  relative: { type: boolean }
+                  dirs: { type: array, items: { type: string } }
         '400': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
   /jobs/{id}/output_dir:
@@ -335,7 +419,7 @@ paths:
         - { name: min_cited, in: query, schema: { type: integer } }
         - { name: enriched, in: query, schema: { type: string, enum: [yes, no] } }
         - { name: pdf, in: query, schema: { type: string, enum: [yes, no] } }
-        - { name: sort, in: query, schema: { type: string, enum: [cited, -cited, year, -year, title, eid] } }
+        - { name: sort, in: query, description: "colonna, con - davanti per il verso decrescente (default -cited)", schema: { type: string, enum: [year, -year, cited, -cited, creator, -creator, title, -title, source, -source, doi, -doi, eid, -eid, enriched, -enriched, pdf, -pdf] } }
         - { name: offset, in: query, schema: { type: integer } }
         - { name: limit, in: query, schema: { type: integer, maximum: 500 } }
       responses: { '200': { description: pagina } }

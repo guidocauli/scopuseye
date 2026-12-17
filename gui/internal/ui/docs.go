@@ -32,7 +32,8 @@ type docsTab struct {
 	busy atomic.Int64
 
 	text, from, to, minc *widget.Entry
-	enr, pdf, sortSel    *widget.Select
+	enr, pdf             *widget.Select
+	sorter               *tableSorter
 	jobSel               *widget.Select
 	table                *widget.Table
 	info                 *widget.Label
@@ -45,10 +46,13 @@ func newDocsTab(a *App) *docsTab {
 	return &docsTab{a: a, sel: -1, q: store.DocQuery{Sort: "-cited", Limit: docPageSize}}
 }
 
-var docCols = []string{"Anno", "Citazioni", "Primo autore", "Titolo", "Fonte", "Stato"}
-
-var sortOpts = []struct{ label, key string }{
-	{"Più citati", "-cited"}, {"Meno citati", "cited"}, {"Più recenti", "-year"}, {"Meno recenti", "year"}, {"Titolo", "title"},
+var docCols = []gcol{
+	{Title: "Anno", Key: "year", W: 70, Desc0: true},
+	{Title: "Citazioni", Key: "cited", W: 95, Desc0: true},
+	{Title: "Primo autore", Key: "creator", W: 150},
+	{Title: "Titolo", Key: "title", W: 380},
+	{Title: "Fonte", Key: "source", W: 200},
+	{Title: "Stato", Key: "enriched", W: 100, Desc0: true},
 }
 
 func triOpts() []string { return []string{"Tutti", "Sì", "No"} }
@@ -75,12 +79,6 @@ func (t *docsTab) content() fyne.CanvasObject {
 	t.pdf = widget.NewSelect(triOpts(), nil)
 	t.enr.SetSelected("Tutti")
 	t.pdf.SetSelected("Tutti")
-	var labels []string
-	for _, s := range sortOpts {
-		labels = append(labels, s.label)
-	}
-	t.sortSel = widget.NewSelect(labels, nil)
-	t.sortSel.SetSelected(labels[0])
 	t.jobSel = widget.NewSelect([]string{"Tutti i job"}, nil)
 	t.jobSel.SetSelected("Tutti i job")
 
@@ -114,17 +112,14 @@ func (t *docsTab) content() fyne.CanvasObject {
 				l.SetText(docState(d))
 			}
 		})
-	t.table.CreateHeader = func() fyne.CanvasObject { return widget.NewLabel("") }
-	t.table.UpdateHeader = func(id widget.TableCellID, o fyne.CanvasObject) {
-		l := o.(*widget.Label)
-		if id.Row < 0 && id.Col >= 0 && id.Col < len(docCols) {
-			l.SetText(docCols[id.Col])
-		} else {
-			l.SetText("")
-		}
-	}
-	for i, w := range []float32{60, 90, 150, 380, 200, 100} {
-		t.table.SetColumnWidth(i, w)
+	// ordinamento fatto dall'archivio: vale per tutte le pagine, non solo questa
+	t.sorter = t.a.newTableSorter("docs", t.table, docCols, "cited", true)
+	t.q.Sort = t.sorter.SortKey()
+	t.sorter.OnSort = func() {
+		t.q.Sort, t.q.Offset, t.sel = t.sorter.SortKey(), 0, -1
+		t.bDetail.Disable()
+		t.table.UnselectAll()
+		t.reload()
 	}
 	t.table.OnSelected = func(id widget.TableCellID) {
 		t.sel = id.Row
@@ -146,10 +141,10 @@ func (t *docsTab) content() fyne.CanvasObject {
 	filters := container.NewVBox(
 		container.NewBorder(nil, nil, nil, container.NewHBox(bApply, bReset), t.text),
 		container.NewHScroll(container.NewHBox(widget.NewLabel("Job"), t.jobSel, widget.NewLabel("Anni"), fixedW(t.from, 80), fixedW(t.to, 80), fixedW(t.minc, 100),
-			widget.NewLabel("Arricchiti"), t.enr, widget.NewLabel("PDF"), t.pdf, widget.NewLabel("Ordine"), t.sortSel)),
+			widget.NewLabel("Arricchiti"), t.enr, widget.NewLabel("PDF"), t.pdf)),
 	)
 	foot := container.NewBorder(nil, nil, container.NewHBox(t.bPrev, t.bNext), container.NewHBox(t.bDetail, bExport), t.info)
-	return container.NewBorder(filters, foot, nil, nil, t.table)
+	return container.NewBorder(filters, foot, nil, nil, t.sorter.View())
 }
 
 func fixedW(o fyne.CanvasObject, w float32) fyne.CanvasObject {
@@ -248,12 +243,7 @@ func (t *docsTab) readFilters() (store.DocQuery, error) {
 		}
 	}
 	q.Enriched, q.HasPDF = tri(t.enr.Selected), tri(t.pdf.Selected)
-	q.Sort = "-cited"
-	for _, s := range sortOpts {
-		if s.label == t.sortSel.Selected {
-			q.Sort = s.key
-		}
-	}
+	q.Sort = t.sorter.SortKey()
 	for i, o := range t.jobSel.Options {
 		if o == t.jobSel.Selected && i < len(t.jobIDs) {
 			q.JobID = t.jobIDs[i]
@@ -281,7 +271,6 @@ func (t *docsTab) reset() {
 	t.minc.SetText("")
 	t.enr.SetSelected("Tutti")
 	t.pdf.SetSelected("Tutti")
-	t.sortSel.SetSelected(sortOpts[0].label)
 	t.jobSel.SetSelected("Tutti i job")
 	t.apply()
 }
@@ -458,7 +447,7 @@ func (a *App) saveFileDialog(doc model.Document, format string) {
 		name = doc.EID
 	}
 	def := filepath.Join(homeDir(), name+"."+format)
-	a.askText("Salva "+strings.ToUpper(format), "Percorso del file:", def, "Salva", func(p string) {
+	a.askPath("Salva "+strings.ToUpper(format), "Percorso del file:", def, "Salva", false, func() string { return name + "." + format }, func(p string) {
 		a.saveStream(p, func(w io.Writer) error {
 			rc, _, err := a.B.File(context.Background(), doc.EID, format)
 			if err != nil {
@@ -571,9 +560,10 @@ func (a *App) exportDialog(j *store.Job) {
 		m.Hide()
 		a.saveStream(p, func(w io.Writer) error { return a.B.Export(context.Background(), w, f, id, r) })
 	})
+	pathRow := a.dirEntry(func() fyne.Window { return m.W }, false, path, func() string { return filepath.Base(path.Text) })
 	bGo.Importance = widget.HighImportance
 	m = a.newModal(nil, "Esporta documenti", container.NewBorder(nil, container.NewHBox(layout.NewSpacer(), bCancel, bGo), nil, nil,
-		widget.NewForm(widget.NewFormItem("Formato", format), widget.NewFormItem("", desc), widget.NewFormItem("", refs), widget.NewFormItem("", scope), widget.NewFormItem("File", path))),
-		fyne.NewSize(600, 260))
+		widget.NewForm(widget.NewFormItem("Formato", format), widget.NewFormItem("", desc), widget.NewFormItem("", refs), widget.NewFormItem("", scope), widget.NewFormItem("File", pathRow))),
+		fyne.NewSize(640, 280))
 	m.Show()
 }

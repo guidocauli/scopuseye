@@ -177,6 +177,38 @@ func (c *Client) NewJob(ctx context.Context, r service.NewJobReq) (int64, error)
 	return out.ID, err
 }
 
+func (c *Client) EditJob(ctx context.Context, id int64, r service.EditJobReq) (*service.EditJobResult, error) {
+	var out service.EditJobResult
+	if err := c.json(ctx, "PATCH", "/jobs/"+strconv.FormatInt(id, 10), nil, r, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) DuplicateJob(ctx context.Context, id int64, r service.DuplicateJobReq) (int64, error) {
+	var out struct {
+		ID int64 `json:"id"`
+	}
+	err := c.json(ctx, "POST", "/jobs/"+strconv.FormatInt(id, 10)+"/duplicate", nil, r, &out)
+	return out.ID, err
+}
+
+func (c *Client) ResetJob(ctx context.Context, id int64) error {
+	return c.json(ctx, "POST", "/jobs/"+strconv.FormatInt(id, 10)+"/reset", nil, nil, nil)
+}
+
+func (c *Client) ListDirs(ctx context.Context, path string) (*service.DirList, error) {
+	var out service.DirList
+	q := url.Values{}
+	if path != "" {
+		q.Set("path", path)
+	}
+	if err := c.json(ctx, "GET", "/dirs", q, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) DeleteJob(ctx context.Context, id int64) error {
 	return c.json(ctx, "DELETE", "/jobs/"+strconv.FormatInt(id, 10), nil, nil, nil)
 }

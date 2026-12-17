@@ -137,11 +137,18 @@ type Model struct {
 	logTask int
 	logID   string
 	log     []string
+
+	// ordinamento degli elenchi e zone cliccabili delle intestazioni
+	jsort, psort, ssort, tsort sortState
+	hdrs                       []hdrZone
+
+	dp *dirPicker // selettore di cartella aperto
 }
 
 func New(be service.Backend) *Model {
 	return &Model{
 		be: be, sq: newInput("Query", ""), dfilter: newInput("Filtro", ""),
+		jsort: sortState{key: "id"}, psort: sortState{key: "label"}, tsort: sortState{key: "id"},
 		dq: store.DocQuery{Sort: "-cited", Limit: 200}, sedit: true,
 	}
 }
@@ -226,7 +233,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 	case jobsMsg:
 		if v.err == nil {
+			var prev int64
+			if j := m.selJob(); j != nil {
+				prev = j.ID
+			}
 			m.jobs = v.jobs
+			sortBy(m.jobs, m.jsort, jobCmp)
+			for i, j := range m.jobs { // la selezione segue il job, non la riga
+				if j.ID == prev {
+					m.jcur = i
+				}
+			}
 			if m.pendSel > 0 { // dopo una creazione: seleziona il nuovo job
 				for i, j := range m.jobs {
 					if j.ID == m.pendSel {
@@ -243,7 +260,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tasksMsg:
 		if v.err == nil {
+			prev := ""
+			if m.logTask < len(m.tasks) {
+				prev = m.tasks[m.logTask].ID
+			}
 			m.tasks = v.tasks
+			sortBy(m.tasks, m.tsort, taskCmp)
+			for i, t := range m.tasks {
+				if t.ID == prev {
+					m.logTask = i
+				}
+			}
 			if m.logTask >= len(m.tasks) {
 				m.logTask = max(0, len(m.tasks)-1)
 			}
@@ -284,6 +311,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		m.detail = v.jd
+		sortBy(m.detail.Parts, m.psort, partCmp)
 		if m.sc != scJobDetail {
 			m.sc = scJobDetail
 		}
@@ -294,6 +322,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		m.sres, m.scur, m.sedit = v.res, 0, false
+		m.sortSearch()
+		m.scur = 0
 		m.sjobFor = strings.TrimSpace(m.sq.String())
 	case actionMsg:
 		if v.err != nil {
@@ -311,6 +341,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 	case askMsg:
 		m.confirmThen(v.msg, v.yes)
+	case wizInfoMsg:
+		if m.fm == v.f && m.fm.step == v.step {
+			m.fm.info = v.text
+		}
+	case dirListMsg:
+		return m, m.dirLoaded(v)
 	case estimateMsg:
 		m.sbusy = false
 		if v.err != nil {
@@ -339,6 +375,9 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.ask != nil {
 		return m.askKey(k)
+	}
+	if m.dp != nil {
+		return m.dirKey(k)
 	}
 	if m.fm != nil {
 		return m.formKeySpec(k)
@@ -378,6 +417,9 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch k.String() {
 		case "esc", "q", "backspace":
 			m.sc = scJobs
+		case "s", "S":
+			cmd, _ := m.sortKey("parts", k.String())
+			return m, cmd
 		default:
 			if m.detail != nil {
 				j := m.detail.Job
@@ -436,9 +478,12 @@ func (m *Model) jobsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.loadJobDetail(j.ID)
 		}
 	case "n":
-		m.openForm("", "")
+		m.jobWizard(wizNew, nil, "")
 	case "r":
 		return m, m.loadJobs()
+	case "s", "S":
+		cmd, _ := m.sortKey("jobs", k.String())
+		return m, cmd
 	default:
 		if j != nil {
 			return m.jobAction(k.String(), j)
@@ -452,6 +497,21 @@ func (m *Model) jobAction(key string, j *store.Job) (tea.Model, tea.Cmd) {
 	switch key {
 	case "x":
 		return m, m.startTask(service.TaskReq{Kind: service.TaskJobRun, JobID: j.ID}, fmt.Sprintf("job %d", j.ID))
+	case "m":
+		m.jobWizard(wizEdit, j, "")
+	case "c":
+		m.jobWizard(wizDup, j, "")
+	case "R":
+		id := j.ID
+		m.confirmThen(fmt.Sprintf("Rieseguire il job %d dall'inizio (i documenti già trovati restano)?", id), func() tea.Msg {
+			if err := m.be.ResetJob(m.ctx(), id); err != nil {
+				return actionMsg{err: err}
+			}
+			if _, err := m.be.StartTask(m.ctx(), service.TaskReq{Kind: service.TaskJobRun, JobID: id}); err != nil {
+				return actionMsg{err: err}
+			}
+			return actionMsg{text: fmt.Sprintf("job %d rieseguito dall'inizio", id)}
+		})
 	case "e":
 		m.enrichForm(j)
 	case "f":
@@ -495,8 +555,21 @@ func (m *Model) quit() (tea.Model, tea.Cmd) {
 
 // mouse: rotella per scorrere, clic sulle schede.
 func (m *Model) mouse(v tea.MouseMsg) (tea.Model, tea.Cmd) {
-	if m.fm != nil || m.ask != nil || m.errDlg != "" || m.help {
+	if m.fm != nil || m.ask != nil || m.errDlg != "" || m.help || m.dp != nil {
 		return m, nil
+	}
+	if v.Button == tea.MouseButtonLeft && v.Action == tea.MouseActionPress {
+		for _, z := range m.hdrs {
+			if z.y != v.Y || z.y >= bodyTop+m.bodyRoom() { // solo intestazioni visibili
+				continue
+			}
+			for i, x := range z.xs {
+				if v.X >= x[0] && v.X < x[1] && z.keys[i] != "" {
+					cols := visibleCols(m.colsOf(z.list), m.w)
+					return m, m.applySort(z.list, clickSort(cols, m.sortOf(z.list), z.keys[i]))
+				}
+			}
+		}
 	}
 	switch {
 	case v.Button == tea.MouseButtonWheelUp:

@@ -193,6 +193,49 @@ func (s *Server) routes() {
 		d, err := s.svc.SetJobOutputDir(r.Context(), id, *req.OutputDir)
 		s.reply(w, r, 200, map[string]string{"output_dir": s.relOut(d)}, err)
 	})
+	s.handle("PATCH", "/jobs/{id}", false, func(w http.ResponseWriter, r *http.Request) {
+		id, ok := s.pathID(w, r)
+		if !ok {
+			return
+		}
+		var req service.EditJobReq
+		if !s.decode(w, r, &req) {
+			return
+		}
+		res, err := s.svc.EditJob(r.Context(), id, req)
+		if err == nil {
+			res.Job.OutputDir = s.relOut(res.Job.OutputDir)
+		}
+		s.reply(w, r, 200, res, err)
+	})
+	s.handle("POST", "/jobs/{id}/duplicate", false, func(w http.ResponseWriter, r *http.Request) {
+		id, ok := s.pathID(w, r)
+		if !ok {
+			return
+		}
+		var req service.DuplicateJobReq
+		if r.ContentLength != 0 && !s.decode(w, r, &req) {
+			return
+		}
+		nid, err := s.svc.DuplicateJob(r.Context(), id, req)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		w.Header().Set("Location", fmt.Sprintf("%s/jobs/%d", apiPrefix, nid))
+		writeJSON(w, 201, map[string]int64{"id": nid})
+	})
+	s.handle("POST", "/jobs/{id}/reset", false, func(w http.ResponseWriter, r *http.Request) {
+		id, ok := s.pathID(w, r)
+		if !ok {
+			return
+		}
+		s.reply204(w, r, s.svc.ResetJob(r.Context(), id))
+	})
+	s.handle("GET", "/dirs", false, func(w http.ResponseWriter, r *http.Request) {
+		l, err := s.svc.ListDirs(r.Context(), r.URL.Query().Get("path"))
+		s.reply(w, r, 200, l, err)
+	})
 	s.handle("DELETE", "/jobs/{id}", false, func(w http.ResponseWriter, r *http.Request) {
 		id, ok := s.pathID(w, r)
 		if !ok {
@@ -272,8 +315,8 @@ func (s *Server) relOut(d string) string {
 		return ""
 	}
 	root, _ := filepath.Abs(s.svc.OutputRoot)
-	if rel, err := filepath.Rel(root, d); err == nil && !strings.HasPrefix(rel, "..") {
-		return rel
+	if rel, err := filepath.Rel(root, d); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return filepath.ToSlash(rel) // "." = la radice stessa (vuoto vorrebbe dire "predefinita")
 	}
 	return filepath.Base(d)
 }
@@ -344,7 +387,7 @@ func (s *Server) Handler() http.Handler {
 			h.Set("Access-Control-Allow-Origin", o)
 			h.Add("Vary", "Origin")
 			if r.Method == http.MethodOptions {
-				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 				h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 				h.Set("Access-Control-Max-Age", "600")
 				w.WriteHeader(http.StatusNoContent)

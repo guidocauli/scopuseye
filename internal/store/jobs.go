@@ -15,6 +15,8 @@ type Job struct {
 	Query     string `json:"query"`
 	View      string `json:"view"`
 	Split     string `json:"split"`
+	YearFrom  int    `json:"year_from,omitempty"`  // con split "year": primo anno
+	YearTo    int    `json:"year_to,omitempty"`    // con split "year": ultimo anno
 	OutputDir string `json:"output_dir,omitempty"` // cartella del full text e degli export ("" = predefinita)
 	// ExportFormats: formati in cui i risultati del job vengono scritti nella
 	// sua cartella a ogni aggiornamento (vuoto = nessuna esportazione automatica).
@@ -69,7 +71,9 @@ const jobSel = `SELECT j.id,j.name,j.query,j.view,j.split,j.status,j.error,j.res
  (SELECT COUNT(*) FROM job_parts WHERE job_id=j.id),
  (SELECT COUNT(*) FROM job_parts WHERE job_id=j.id AND done=1),
  (SELECT COALESCE(SUM(fetched),0) FROM job_parts WHERE job_id=j.id),
- (SELECT COALESCE(SUM(CASE WHEN total>0 THEN total ELSE 0 END),0) FROM job_parts WHERE job_id=j.id)
+ (SELECT COALESCE(SUM(CASE WHEN total>0 THEN total ELSE 0 END),0) FROM job_parts WHERE job_id=j.id),
+ (SELECT COALESCE(MIN(CAST(label AS INTEGER)),0) FROM job_parts WHERE job_id=j.id AND j.split='year'),
+ (SELECT COALESCE(MAX(CAST(label AS INTEGER)),0) FROM job_parts WHERE job_id=j.id AND j.split='year')
  FROM jobs j`
 
 func scanJob(r scanner) (Job, error) {
@@ -77,7 +81,7 @@ func scanJob(r scanner) (Job, error) {
 	var resume, cr, up, lease int64
 	var formats string
 	err := r.Scan(&j.ID, &j.Name, &j.Query, &j.View, &j.Split, &j.Status, &j.Error, &resume, &cr, &up, &lease, &j.OutputDir, &formats,
-		&j.Parts, &j.PartsDone, &j.Fetched, &j.Total)
+		&j.Parts, &j.PartsDone, &j.Fetched, &j.Total, &j.YearFrom, &j.YearTo)
 	if formats != "" {
 		j.ExportFormats = strings.Split(formats, ",")
 	}
@@ -179,6 +183,101 @@ func (s *Store) SetJobStatus(id int64, status, errMsg string, resumeAt time.Time
 	_, err := s.db.Exec(`UPDATE jobs SET status=?,error=?,resume_at=?,updated=? WHERE id=?`,
 		status, errMsg, r, time.Now().Unix(), id)
 	return err
+}
+
+// JobDef è la definizione di un job: cambiarla ricomincia l'estrazione.
+type JobDef struct {
+	Query, View, Split string
+	Parts              []PartSpec
+}
+
+// JobUpdate: modifiche a un job; i campi nil restano invariati.
+type JobUpdate struct {
+	Name      *string
+	OutputDir *string
+	Formats   *[]string
+	// Def: nuova definizione. Sostituisce le parti, toglie dal job i
+	// documenti associati (restano nell'archivio) e lo riporta in attesa.
+	Def *JobDef
+}
+
+// UpdateJob applica le modifiche in un'unica transazione. Un cambio di
+// definizione è rifiutato con ErrJobBusy se il job è in esecuzione.
+func (s *Store) UpdateJob(id int64, u JobUpdate) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	var x int
+	if err := tx.QueryRow(`SELECT 1 FROM jobs WHERE id=?`, id).Scan(&x); err != nil {
+		return err // sql.ErrNoRows se il job non esiste
+	}
+	if u.Def != nil {
+		res, err := tx.Exec(`UPDATE jobs SET query=?,view=?,split=?,status='pending',error='',resume_at=0,updated=? WHERE id=? AND lease_until<?`,
+			u.Def.Query, u.Def.View, u.Def.Split, now, id, now)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrJobBusy
+		}
+		if _, err := tx.Exec(`DELETE FROM job_parts WHERE job_id=?`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM job_docs WHERE job_id=?`, id); err != nil {
+			return err
+		}
+		for _, p := range u.Def.Parts {
+			if _, err := tx.Exec(`INSERT INTO job_parts(job_id,label,query) VALUES(?,?,?)`, id, p.Label, p.Query); err != nil {
+				return err
+			}
+		}
+	}
+	if u.Name != nil {
+		if _, err := tx.Exec(`UPDATE jobs SET name=?,updated=? WHERE id=?`, *u.Name, now, id); err != nil {
+			return err
+		}
+	}
+	if u.OutputDir != nil {
+		if _, err := tx.Exec(`UPDATE jobs SET output_dir=?,updated=? WHERE id=?`, *u.OutputDir, now, id); err != nil {
+			return err
+		}
+	}
+	if u.Formats != nil {
+		if _, err := tx.Exec(`UPDATE jobs SET export_formats=?,updated=? WHERE id=?`, strings.Join(*u.Formats, ","), now, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ResetJob riporta un job all'inizio per eseguirlo di nuovo: cursori e
+// contatori delle parti ripartono da zero, i documenti già associati
+// restano (quelli ritrovati non si duplicano). ErrJobBusy se è in esecuzione.
+func (s *Store) ResetJob(id int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	res, err := tx.Exec(`UPDATE jobs SET status='pending',error='',resume_at=0,updated=? WHERE id=? AND lease_until<?`, now, id, now)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		var x int
+		if tx.QueryRow(`SELECT 1 FROM jobs WHERE id=?`, id).Scan(&x) != nil {
+			return sql.ErrNoRows
+		}
+		return ErrJobBusy
+	}
+	if _, err := tx.Exec(`UPDATE job_parts SET cursor='',total=-1,fetched=0,done=0 WHERE job_id=?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // SetJobOutputDir imposta la cartella di output del job ("" = predefinita).

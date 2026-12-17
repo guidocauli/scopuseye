@@ -16,21 +16,49 @@ type DocQuery struct {
 	MinCited int
 	Enriched string // "", "yes", "no"
 	HasPDF   string // "", "yes", "no"
-	Sort     string // cited, -cited, year, -year, title, eid
+	Sort     string // una di SortKeys, con "-" per il verso decrescente ("" = -cited)
 	Offset   int
 	Limit    int // massimo 500
 }
 
 const MaxDocPage = 500
 
-var sortSQL = map[string]string{
-	"":       "d.cited_by DESC, d.eid",
-	"-cited": "d.cited_by DESC, d.eid",
-	"cited":  "d.cited_by ASC, d.eid",
-	"-year":  "d.year DESC, d.eid",
-	"year":   "d.year ASC, d.eid",
-	"title":  "d.title COLLATE NOCASE ASC, d.eid",
-	"eid":    "d.eid",
+// SortKeys: colonne per cui si possono ordinare i documenti; con il
+// prefisso "-" l'ordine è decrescente. I valori vuoti (anno 0, autore o
+// fonte mancanti) vanno in fondo in entrambi i versi.
+var SortKeys = []string{"year", "cited", "creator", "title", "source", "doi", "eid", "enriched", "pdf"}
+
+var sortExpr = map[string]struct{ empty, val string }{
+	"year":     {"d.year=0", "d.year"},
+	"cited":    {"", "d.cited_by"},
+	"creator":  {"d.creator=''", "d.creator COLLATE NOCASE"},
+	"title":    {"d.title=''", "d.title COLLATE NOCASE"},
+	"source":   {"d.source=''", "d.source COLLATE NOCASE"},
+	"doi":      {"d.doi=''", "d.doi COLLATE NOCASE"},
+	"eid":      {"", "d.eid"},
+	"enriched": {"", "d.enriched"},
+	"pdf":      {"", "EXISTS (SELECT 1 FROM files f WHERE f.eid=d.eid AND f.fmt='pdf' AND f.status='ok')"},
+}
+
+// sortOrder traduce una chiave ("-cited", "title"…) in ORDER BY.
+func sortOrder(key string) (string, bool) {
+	if key == "" {
+		key = "-cited"
+	}
+	dir := "ASC"
+	k := key
+	if strings.HasPrefix(k, "-") {
+		dir, k = "DESC", k[1:]
+	}
+	e, ok := sortExpr[k]
+	if !ok {
+		return "", false
+	}
+	o := e.val + " " + dir + ", d.eid"
+	if e.empty != "" {
+		o = e.empty + ", " + o
+	}
+	return o, true
 }
 
 func likeEscape(s string) string {
@@ -40,9 +68,9 @@ func likeEscape(s string) string {
 // QueryDocs restituisce una pagina di documenti "leggeri" (senza abstract)
 // e il totale che soddisfa i filtri.
 func (s *Store) QueryDocs(q DocQuery) ([]model.Document, int, error) {
-	order, ok := sortSQL[q.Sort]
+	order, ok := sortOrder(q.Sort)
 	if !ok {
-		return nil, 0, fmt.Errorf("ordinamento %q non valido", q.Sort)
+		return nil, 0, fmt.Errorf("ordinamento %q non valido (%s, con - per il verso decrescente)", q.Sort, strings.Join(SortKeys, "|"))
 	}
 	if q.Limit <= 0 || q.Limit > MaxDocPage {
 		q.Limit = 50

@@ -32,6 +32,10 @@ Estrazioni massive (riprendibili)
   job list              elenca i job
   job status <id>       dettaglio e partizioni
   job run <id>          esegue/riprende (--wait attende il reset della quota)
+  job edit <id>         modifica (--name, --query, --view, --split, --years, --out, --formats); cambiare
+                        query, vista, divisione o anni ricomincia l'estrazione (i documenti restano)
+  job dup <id>          copia il job (--name, --run, --wait)
+  job rerun <id>        ricomincia dall'inizio e riesegue (--wait); i documenti già trovati restano
   job dir <id> [DIR]    cartella di output del job: full text in DIR/<anno>/, export in DIR (senza DIR: predefinita)
   job formats <id> [F]  formati scritti nella cartella del job a ogni aggiornamento (es. csv,bibtex,ris,xlsx)
   job rm <id>           elimina il job (i documenti restano)

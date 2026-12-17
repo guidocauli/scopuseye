@@ -234,11 +234,9 @@ func TestNewJobStartImmediately(t *testing.T) {
 	r := newRig(t, 5)
 	r.key("n")
 	r.typ("TITLE(x)")
-	for i := 0; i < 7; i++ {
-		r.key("down")
+	for i := 0; i < 5; i++ { // Ctrl+S avanza fino all'ultimo passo e conferma ("Avvia subito" è attivo)
+		r.key("ctrl+s")
 	}
-	r.key("space") // avvia subito
-	r.key("ctrl+s")
 	r.waitTasks()
 	jobs, _ := r.svc.Jobs(context.Background())
 	if len(jobs) != 1 || jobs[0].Status != "done" {
@@ -303,7 +301,7 @@ func TestFormsRobustSizes(t *testing.T) {
 	r := newRig(t, 6)
 	r.ready(6)
 	opens := []func(){
-		func() { r.m.openForm("TITLE(x)", "") },
+		func() { r.m.jobWizard(wizNew, nil, "TITLE(x)") },
 		func() { r.m.enrichForm(&r.m.jobs[0]) },
 		func() { r.m.fetchForm(&r.m.jobs[0]) },
 		func() { r.m.exportForm(nil) },

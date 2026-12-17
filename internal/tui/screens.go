@@ -39,8 +39,6 @@ func (m *Model) docFilterKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-var sorts = []string{"-cited", "cited", "-year", "year", "title"}
-
 func (m *Model) docsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	n := 0
 	if m.dpage != nil {
@@ -53,15 +51,9 @@ func (m *Model) docsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.dcur = max(0, m.dcur-1)
 	case "/":
 		m.dedit = true
-	case "s":
-		i := 0
-		for j, s := range sorts {
-			if s == m.dq.Sort {
-				i = j
-			}
-		}
-		m.dq.Sort, m.dq.Offset, m.dcur = sorts[(i+1)%len(sorts)], 0, 0
-		return m, m.loadDocs()
+	case "s", "S":
+		cmd, _ := m.sortKey("docs", k.String())
+		return m, cmd
 	case "p":
 		m.dq.HasPDF = map[string]string{"": "yes", "yes": "no", "no": ""}[m.dq.HasPDF]
 		m.dq.Offset, m.dcur = 0, 0
@@ -169,13 +161,16 @@ func (m *Model) searchResKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.scur = max(0, m.scur-1)
 	case "n": // trasforma la ricerca in job per l'estrazione completa
 		if m.sjobFor != "" {
-			m.openForm(m.sjobFor, "")
 			m.sc = scJobs
+			m.jobWizard(wizNew, nil, m.sjobFor)
 		}
 	case "enter":
 		if m.sres != nil && m.scur < n {
 			m.docFromSearch(m.sres.Docs[m.scur])
 		}
+	case "s", "S":
+		cmd, _ := m.sortKey("search", k.String())
+		return m, cmd
 	case "v":
 		m.sview = (m.sview + 1) % len(searchViews)
 	case "l":
@@ -230,6 +225,9 @@ func (m *Model) infoKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return actionMsg{text: "annullamento richiesto"}
 			}
 		}
+	case "s", "S":
+		cmd, _ := m.sortKey("tasks", k.String())
+		return m, cmd
 	case "u":
 		return m, func() tea.Msg {
 			if err := m.be.ForgetQuota(m.ctx()); err != nil {

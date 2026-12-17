@@ -10,6 +10,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/widget"
 
+	"github.com/guidocauli/scopuseye/internal/listsort"
 	"github.com/guidocauli/scopuseye/internal/service"
 )
 
@@ -25,11 +26,18 @@ type searchTab struct {
 	busy  bool
 	bJob  *widget.Button
 	btns  []*widget.Button
+	sort  *tableSorter
 }
 
 func newSearchTab(a *App) *searchTab { return &searchTab{a: a} }
 
-var searchCols = []string{"Anno", "Citazioni", "Primo autore", "Titolo", "Fonte"}
+var searchCols = []gcol{
+	{Title: "Anno", Key: "year", W: 70, Desc0: true},
+	{Title: "Citazioni", Key: "cited", W: 95, Desc0: true},
+	{Title: "Primo autore", Key: "creator", W: 150},
+	{Title: "Titolo", Key: "title", W: 500},
+	{Title: "Fonte", Key: "source", W: 220},
+}
 
 func (t *searchTab) content() fyne.CanvasObject {
 	t.query = widget.NewMultiLineEntry()
@@ -60,18 +68,9 @@ func (t *searchTab) content() fyne.CanvasObject {
 			d := t.res.Docs[id.Row]
 			l.SetText([]string{strconv.Itoa(d.Year), strconv.Itoa(d.CitedBy), d.Creator, d.Title, d.Source}[id.Col])
 		})
-	t.table.CreateHeader = func() fyne.CanvasObject { return widget.NewLabel("") }
-	t.table.UpdateHeader = func(id widget.TableCellID, o fyne.CanvasObject) {
-		l := o.(*widget.Label)
-		if id.Row < 0 && id.Col >= 0 && id.Col < len(searchCols) {
-			l.SetText(searchCols[id.Col])
-		} else {
-			l.SetText("")
-		}
-	}
-	for i, w := range []float32{60, 90, 150, 520, 220} {
-		t.table.SetColumnWidth(i, w)
-	}
+	// senza un ordinamento scelto restano nell'ordine restituito da Scopus
+	t.sort = t.a.newTableSorter("search", t.table, searchCols, "", false)
+	t.sort.OnSort = func() { t.sortRes(); t.table.Refresh() }
 	t.table.OnSelected = func(id widget.TableCellID) {
 		if t.res != nil && id.Row >= 0 && id.Row < len(t.res.Docs) {
 			t.a.showDoc(&service.DocDetail{Doc: t.res.Docs[id.Row]})
@@ -85,7 +84,7 @@ func (t *searchTab) content() fyne.CanvasObject {
 	bEst := widget.NewButton("Stima", t.estimate)
 	t.bJob = widget.NewButton("Crea job da questa query…", func() {
 		if q := strings.TrimSpace(t.query.Text); q != "" {
-			t.a.newJobDialog(q)
+			t.a.jobWizard(wizNew, nil, q)
 		}
 	})
 	t.btns = []*widget.Button{bSearch, bCount, bEst}
@@ -95,7 +94,7 @@ func (t *searchTab) content() fyne.CanvasObject {
 			bSearch, bCount, bEst, t.bJob)),
 		t.info,
 	))
-	return container.NewBorder(top, nil, nil, nil, t.table)
+	return container.NewBorder(top, nil, nil, nil, t.sort.View())
 }
 
 func (t *searchTab) setBusy(b bool) {
@@ -144,6 +143,7 @@ func (t *searchTab) run(countOnly bool) {
 				return
 			}
 			t.res, t.last = res, q
+			t.sortRes()
 			t.table.Refresh()
 			t.info.SetText(fmt.Sprintf("%d risultati totali, mostrati %d. Seleziona una riga per il dettaglio; «Crea job» per estrarli tutti.", res.Total, len(res.Docs)))
 		}
@@ -182,4 +182,10 @@ func noteSuffix(n string) string {
 		return ""
 	}
 	return " Nota: " + n + "."
+}
+
+func (t *searchTab) sortRes() {
+	if t.res != nil {
+		listsort.Sort(t.res.Docs, t.sort.Key, t.sort.Desc, listsort.Docs)
+	}
 }

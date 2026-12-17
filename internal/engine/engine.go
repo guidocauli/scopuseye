@@ -53,15 +53,25 @@ func badJob(format string, a ...any) error { return &InvalidJobError{Msg: fmt.Sp
 
 // NewJob crea un job; con split "year" crea una partizione per anno.
 func NewJob(st *store.Store, name, query, view, split string, yearFrom, yearTo int) (int64, error) {
-	view = strings.ToUpper(view)
+	def, err := PlanJob(query, view, split, yearFrom, yearTo)
+	if err != nil {
+		return 0, err
+	}
+	return st.CreateJob(name, def.Query, def.View, def.Split, def.Parts)
+}
+
+// PlanJob valida e normalizza la definizione di un job e ne calcola le parti.
+func PlanJob(query, view, split string, yearFrom, yearTo int) (*store.JobDef, error) {
+	view = strings.ToUpper(strings.TrimSpace(view))
 	if view == "" {
 		view = "STANDARD"
 	}
 	if view != "STANDARD" && view != "COMPLETE" {
-		return 0, badJob("vista non valida %q (STANDARD|COMPLETE)", view)
+		return nil, badJob("vista non valida %q (STANDARD|COMPLETE)", view)
 	}
-	if strings.TrimSpace(query) == "" {
-		return 0, badJob("query vuota")
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil, badJob("query vuota")
 	}
 	var parts []store.PartSpec
 	switch split {
@@ -70,7 +80,10 @@ func NewJob(st *store.Store, name, query, view, split string, yearFrom, yearTo i
 		parts = []store.PartSpec{{Label: "tutto", Query: query}}
 	case "year":
 		if yearFrom <= 0 || yearTo < yearFrom {
-			return 0, badJob("--split year richiede un intervallo di anni valido (DA-A)")
+			return nil, badJob("la divisione per anno richiede un intervallo di anni valido (DA-A)")
+		}
+		if yearTo-yearFrom >= 300 {
+			return nil, badJob("intervallo di anni troppo ampio (al massimo 300 anni)")
 		}
 		for y := yearFrom; y <= yearTo; y++ {
 			parts = append(parts, store.PartSpec{
@@ -79,9 +92,9 @@ func NewJob(st *store.Store, name, query, view, split string, yearFrom, yearTo i
 			})
 		}
 	default:
-		return 0, badJob("split non supportato %q (none|year)", split)
+		return nil, badJob("divisione non supportata %q (none|year)", split)
 	}
-	return st.CreateJob(name, query, view, split, parts)
+	return &store.JobDef{Query: query, View: view, Split: split, Parts: parts}, nil
 }
 
 // RunJob esegue (o riprende) un job fino al termine, alla sospensione per
