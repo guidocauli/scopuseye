@@ -4,7 +4,7 @@
 
 Client per le API Scopus ed Elsevier, pensato per **estrazioni bibliografiche massive e riprendibili**: ricerche con la sintassi di query di Scopus, abstract, riferimenti bibliografici e PDF/XML full text dove l'accesso lo consente. Un unico nucleo in Go, quattro interfacce: riga di comando, terminale (TUI), grafica (GUI) e API REST.
 
-> **Stato: 0.5.0-dev, nessuna release pubblicata.** I parser e i flussi sono verificati con un server Scopus simulato incluso nel repo (`internal/mockscopus`); non sono ancora stati provati sulle API reali di Elsevier. Vedi [Limiti noti](#limiti-noti).
+> **Stato: 0.5.0, prima release ([download](https://github.com/guidocauli/scopuseye/releases/latest)).** I parser e i flussi sono verificati con un server Scopus simulato incluso nel repo (`internal/mockscopus`); non sono ancora stati provati sulle API reali di Elsevier. Vedi [Limiti noti](#limiti-noti).
 
 ---
 
@@ -235,7 +235,7 @@ scopuseye — Guido Cauli.
 
 A client for the Scopus and Elsevier APIs built for **massive, resumable bibliographic extraction**: searches in native Scopus query syntax, abstracts, reference lists and PDF/XML full text where your access allows it. One Go core, four interfaces: command line, terminal UI (TUI), graphical UI (GUI) and a REST API.
 
-> **Status: 0.5.0-dev, no release published.** Parsers and flows are verified against a simulated Scopus server shipped in this repo (`internal/mockscopus`); they have not yet been exercised against the real Elsevier APIs. See [Known limitations](#known-limitations).
+> **Status: 0.5.0, first release ([download](https://github.com/guidocauli/scopuseye/releases/latest)).** Parsers and flows are verified against a simulated Scopus server shipped in this repo (`internal/mockscopus`); they have not yet been exercised against the real Elsevier APIs. See [Known limitations](#known-limitations).
 
 ## Why
 

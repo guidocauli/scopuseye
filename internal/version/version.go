@@ -3,7 +3,7 @@ package version
 
 const (
 	Name    = "scopuseye"
-	Version = "0.5.0-dev"
+	Version = "0.5.0"
 	// Credits: nome dell'autore. L'indirizzo email va aggiunto qui, in un
 	// unico punto, e viene riusato da intestazioni e output di versione.
 	Credits = "Guido Cauli"

@@ -167,8 +167,9 @@ pkg_linux() { # dir arch
       echo "  - src: $dir/scopuseye.desktop"
       echo "    dst: /usr/share/applications/scopuseye.desktop"
     fi
-    echo "  - src: $dir/README.md"
-    echo "    dst: /usr/share/doc/scopuseye/README.md"
+    for doc in README.md MANUALE.md scopuseye-manuale.pdf; do
+      [ -f "$dir/$doc" ] && { echo "  - src: $dir/$doc"; echo "    dst: /usr/share/doc/scopuseye/$doc"; }
+    done
     if [ -f "$dir/scopuseye-gui" ]; then # librerie grafiche della GUI (la CLI non ne ha bisogno)
       echo "overrides:"
       echo "  deb:"
@@ -194,6 +195,9 @@ for d in "$STAGE"/*-*; do
   [ -d "$d" ] || continue
   plat=$(basename "$d"); os=${plat%-*}; arch=${plat#*-}
   cp README.md "$d/"
+  for doc in docs/MANUALE.md docs/scopuseye-manuale.pdf; do # manuale, se presente
+    [ -f "$doc" ] && cp "$doc" "$d/"
+  done
   [ -f "$d/scopuseye-gui" ] && printf '%s\n' "$DESKTOP" > "$d/scopuseye.desktop"
   name="scopuseye-$VERSION-$os-$arch"
   if has_fmt bin; then

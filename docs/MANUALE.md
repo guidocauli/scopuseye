@@ -7,7 +7,7 @@ lang: it
 
 # scopuseye — Manuale d'uso
 
-Versione del programma: 0.5.0-dev. Questo manuale accompagna il lettore dall'installazione al primo job completo, poi descrive ogni funzione in dettaglio. Il [capitolo 17](#17-riferimento-rapido) riassume tutti i comandi.
+Versione del programma: 0.5.0. Questo manuale accompagna il lettore dall'installazione al primo job completo, poi descrive ogni funzione in dettaglio. Il [capitolo 17](#17-riferimento-rapido) riassume tutti i comandi.
 
 ## Indice
 
@@ -100,33 +100,33 @@ Per scaricare il full text open access degli articoli non Elsevier, scopuseye in
 
 ### 3.1 Da pacchetto (consigliato)
 
-Lo script `build.sh` (vedi 3.3) produce in `dist/` i pacchetti per ogni sistema. I nomi seguono lo schema `scopuseye-<versione>-<sistema>-<architettura>`.
+I pacchetti si scaricano dalla pagina delle release (https://github.com/guidocauli/scopuseye/releases) oppure si producono con `build.sh` (vedi 3.3). Gli archivi seguono lo schema `scopuseye-<versione>-<sistema>-<architettura>`; tutti contengono anche il README e questo manuale. Per ARM: `arm64`/`aarch64` per i processori a 64 bit, `armhf`/`armv7` per quelli a 32 bit.
 
 **Debian, Ubuntu e derivate**
 
 ```
-sudo apt install ./scopuseye_0.5.0~dev_amd64.deb
+sudo apt install ./scopuseye_0.5.0_amd64.deb
 ```
 
 **Fedora, RHEL, AlmaLinux, Rocky**
 
 ```
-sudo dnf install ./scopuseye-0.5.0~dev-1.x86_64.rpm
+sudo dnf install ./scopuseye-0.5.0-1.x86_64.rpm
 ```
 
 **Arch Linux e derivate**
 
 ```
-sudo pacman -U scopuseye-0.5.0dev-1-x86_64.pkg.tar.zst
+sudo pacman -U scopuseye-0.5.0-1-x86_64.pkg.tar.zst
 ```
 
-I pacchetti installano `scopuseye`, `scopuseye-gui`, `scopuseye-gui-wayland` in `/usr/bin`, la voce di menu della GUI e il README in `/usr/share/doc/scopuseye`. Le librerie grafiche richieste dalla GUI vengono installate come dipendenze.
+I pacchetti installano `scopuseye`, `scopuseye-gui`, `scopuseye-gui-wayland` in `/usr/bin`, la voce di menu della GUI, il README e questo manuale (Markdown e PDF) in `/usr/share/doc/scopuseye`. Le librerie grafiche richieste dalla GUI vengono installate come dipendenze.
 
 **Archivio `.tar.gz` (Linux, FreeBSD)**
 
 ```
-tar xzf scopuseye-0.5.0-dev-linux-amd64.tar.gz
-cd scopuseye-0.5.0-dev-linux-amd64
+tar xzf scopuseye-0.5.0-linux-amd64.tar.gz
+cd scopuseye-0.5.0-linux-amd64
 ./scopuseye version
 ```
 
@@ -134,7 +134,7 @@ Per averlo sempre disponibile, copiare gli eseguibili in una cartella del `PATH`
 
 **Windows**
 
-1. Estrarre `scopuseye-0.5.0-dev-windows-amd64.zip` in una cartella, ad esempio `C:\Programmi\scopuseye`.
+1. Estrarre `scopuseye-0.5.0-windows-amd64.zip` in una cartella, ad esempio `C:\Programmi\scopuseye`.
 2. Avviare `scopuseye-gui.exe` con un doppio clic, oppure usare `scopuseye.exe` da *Prompt dei comandi* o *PowerShell*.
 3. Facoltativo: aggiungere la cartella al `PATH` (*Impostazioni → Sistema → Informazioni → Impostazioni di sistema avanzate → Variabili d'ambiente*).
 
@@ -216,7 +216,7 @@ Le piattaforme per cui manca il compilatore vengono **saltate** e segnalate nel 
 scopuseye version
 ```
 
-Deve stampare `scopuseye Guido Cauli v0.5.0-dev` (o la versione installata).
+Deve stampare `scopuseye Guido Cauli v0.5.0` (o la versione installata).
 
 ---
 
