@@ -20,6 +20,7 @@ type rig struct {
 	t   *testing.T
 	m   *Model
 	svc *service.Service
+	mk  *mockscopus.Mock
 }
 
 func newRig(t *testing.T, n int) *rig {
@@ -41,7 +42,7 @@ func newRig(t *testing.T, n int) *rig {
 	o.HostGap = time.Millisecond
 	svc := service.New(st, c, o, filepath.Join(dir, "files"))
 	t.Cleanup(svc.Close)
-	r := &rig{t: t, m: New(svc), svc: svc}
+	r := &rig{t: t, m: New(svc), svc: svc, mk: mk}
 	r.send(tea.WindowSizeMsg{Width: 110, Height: 30})
 	return r
 }
@@ -90,6 +91,16 @@ func (r *rig) key(s string) {
 		r.send(tea.KeyMsg{Type: tea.KeyTab})
 	case "down":
 		r.send(tea.KeyMsg{Type: tea.KeyDown})
+	case "up":
+		r.send(tea.KeyMsg{Type: tea.KeyUp})
+	case "ctrl+s":
+		r.send(tea.KeyMsg{Type: tea.KeyCtrlS})
+	case "left":
+		r.send(tea.KeyMsg{Type: tea.KeyLeft})
+	case "right":
+		r.send(tea.KeyMsg{Type: tea.KeyRight})
+	case "space":
+		r.send(tea.KeyMsg{Type: tea.KeySpace})
 	case "backspace":
 		r.send(tea.KeyMsg{Type: tea.KeyBackspace})
 	default:
@@ -153,6 +164,7 @@ func TestFullFlow(t *testing.T) {
 	r.key("enter") // → anno a
 	r.key("enter") // → vista
 	r.key("enter") // → cartella di output
+	r.key("enter") // → avvia subito
 	r.key("enter") // crea
 	if jobs, _ := r.svc.Jobs(context.Background()); len(jobs) != 1 || jobs[0].Name != "prova" || jobs[0].Split != "none" || jobs[0].View != "COMPLETE" {
 		t.Fatalf("job creato male: %+v", jobs)
@@ -172,10 +184,14 @@ func TestFullFlow(t *testing.T) {
 	r.wantView("Documenti: 12")
 	r.key("esc")
 
-	// arricchimento + full text sul job selezionato
+	// arricchimento + full text sul job selezionato (moduli con le opzioni)
 	r.key("e")
+	r.wantView("Arricchisci")
+	r.key("ctrl+s")
 	r.waitTasks()
 	r.key("f")
+	r.wantView("Scarica full text")
+	r.key("ctrl+s")
 	r.waitTasks()
 	st, _ := r.svc.Stats(context.Background(), 0)
 	if st.Docs.Enriched < 10 || st.Files["pdf"]["ok"] == 0 {
@@ -230,7 +246,7 @@ func TestErrorDialogAndConfirm(t *testing.T) {
 	r := newRig(t, 3)
 	// query vuota nel form → errore dal servizio, finestra chiusa con Invio
 	r.key("n")
-	for i := 0; i < len(r.m.form); i++ {
+	for i, n := 0, len(r.m.fm.fields); i < n; i++ {
 		r.key("enter")
 	}
 	if r.m.errDlg == "" {
@@ -276,8 +292,8 @@ func TestSearchAndPromoteToJob(t *testing.T) {
 	r.wantView("30 risultati totali")
 	r.key("n")
 	r.wantView("Nuovo job")
-	if r.m.form[0].String() != "TITLE(x)" {
-		t.Fatalf("query non propagata: %q", r.m.form[0].String())
+	if r.m.fm.fields[0].text() != "TITLE(x)" {
+		t.Fatalf("query non propagata: %q", r.m.fm.fields[0].text())
 	}
 	r.key("esc")
 	// query che non passa la validazione del servizio

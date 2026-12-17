@@ -24,6 +24,10 @@ func cmdTUI(_ context.Context, args []string) error {
 	if o.Warning != "" {
 		logf("avviso: %s\n  modalità sola consultazione: ricerche e download non disponibili", o.Warning)
 	}
-	_, err = tea.NewProgram(tui.New(o.Backend), tea.WithAltScreen()).Run()
+	m := tui.New(o.Backend)
+	m.Remote = o.Remote != ""
+	// mouse: rotella e clic sulle schede (per selezionare testo nel terminale
+	// di solito basta tenere premuto Maiusc)
+	_, err = tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
 	return err
 }

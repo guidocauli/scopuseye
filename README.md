@@ -4,7 +4,7 @@
 
 Client per le API Scopus ed Elsevier, pensato per **estrazioni bibliografiche massive e riprendibili**: ricerche con la sintassi di query di Scopus, abstract, riferimenti bibliografici e PDF/XML full text dove l'accesso lo consente. Un unico nucleo in Go, quattro interfacce: riga di comando, terminale (TUI), grafica (GUI) e API REST.
 
-> **Stato: 0.4.0-dev, nessuna release pubblicata.** I parser e i flussi sono verificati con un server Scopus simulato incluso nel repo (`internal/mockscopus`); non sono ancora stati provati sulle API reali di Elsevier. Vedi [Limiti noti](#limiti-noti).
+> **Stato: 0.5.0-dev, nessuna release pubblicata.** I parser e i flussi sono verificati con un server Scopus simulato incluso nel repo (`internal/mockscopus`); non sono ancora stati provati sulle API reali di Elsevier. Vedi [Limiti noti](#limiti-noti).
 
 ---
 
@@ -93,17 +93,17 @@ scopuseye fetch  --job 1 --min-cited 10 --limit 500 --wait
 scopuseye export --job 1 -f bibtex -o pan.bib
 ```
 
-Prima prova consigliata sulle API reali: `search --count-only`, poi `enrich --limit 5`, poi `fetch --dry-run` e `fetch --limit 20`.
+Prima prova consigliata sulle API reali: `scopuseye selftest` (circa quattro chiamate: ricerca, lettura dei record, abstract con riferimenti, accesso al full text Elsevier, Unpaywall; con `--save DIR` conserva le risposte grezze per la diagnosi). Poi `enrich --limit 5`, `fetch --dry-run` e `fetch --limit 20`.
 
-Elenco dei comandi: `scopuseye` senza argomenti. Tra i principali: `search`, `estimate`, `job new|list|status|run|rm`, `enrich`, `fetch`, `show <eid|doi>`, `export`, `stats`, `quota [--refresh|--forget]`, `tui`, `serve`, `token add|list|rm`.
+Elenco dei comandi: `scopuseye` senza argomenti. Tra i principali: `search`, `estimate`, `job new|list|status|run|rm`, `enrich`, `fetch`, `show <eid|doi>`, `export`, `stats`, `quota [--refresh|--forget]`, `selftest`, `tui`, `serve`, `token add|list|rm`.
 
 ## Interfacce
 
 Il nucleo (`internal/service`) espone un'unica interfaccia, `Backend`, implementata in locale e da un client HTTP: CLI, TUI, GUI e API la usano allo stesso modo.
 
-**TUI** — `scopuseye tui`. Schede Job, Documenti, Cerca, Stato: progresso dei job, filtri e ordinamenti sui documenti, dettaglio con abstract e riferimenti, quote, task in corso con log. Contro un server remoto: `SCOPUSEYE_TOKEN=... scopuseye tui --remote https://host:8480`.
+**TUI** — `scopuseye tui`. Schede Job, Documenti, Cerca, Stato. Dalla TUI si fa tutto ciò che serve al lavoro quotidiano: nuovo job (anche avviato subito), arricchimento e full text con le loro opzioni, cartella di output, esportazione, filtri e ordinamenti sui documenti (anche per job), dettaglio con abstract e riferimenti, salvataggio del full text, stima e scelta della vista nella ricerca, quote e task con il log. `?` mostra tutti i comandi; il mouse scorre le liste e cambia scheda. Uscendo con task in corso chiede conferma (in locale vengono interrotti, riprendibili). Contro un server remoto: `SCOPUSEYE_TOKEN=... scopuseye tui --remote https://host:8480` (esportazioni e file si salvano sul computer locale).
 
-**GUI** — `scopuseye-gui`. Raggiunge tutte le funzioni della CLI tranne l'avvio del server: ricerca, stima, job, arricchimento, full text, dettaglio, esportazione, quote, impostazioni e token API. I dialoghi sono finestre vere e spostabili; il resto dell'interfaccia non viene sfocato né scurito. Il layout si adatta ai gestori di finestre a tassellatura. Opzioni: `--profile`, `--remote`, `--token`.
+**GUI** — `scopuseye-gui`. Raggiunge tutte le funzioni della CLI tranne l'avvio del server: ricerca, stima, job, arricchimento, full text, dettaglio, esportazione, quote, impostazioni e token API. I dialoghi sono finestre vere e spostabili; il resto dell'interfaccia non viene sfocato né scurito. Il layout si adatta ai gestori di finestre a tassellatura. Le impostazioni si applicano subito, senza riavvio; dal menu Aiuto si può lanciare la verifica delle API. Opzioni: `--profile`, `--remote`, `--token`.
 
 **API** — REST/JSON con eventi SSE per l'avanzamento dei task e specifica OpenAPI incorporata in `/api/v1/openapi.yaml`:
 
@@ -137,7 +137,7 @@ Per ogni DOI:
 1. **Elsevier** (Article Retrieval di ScienceDirect), solo dove l'abbonamento dell'istituzione dà diritto all'accesso (DOI con prefisso 10.1016);
 2. se non autorizzato o se l'editore è un altro, **versioni open access** indicate da Unpaywall (richiede `unpaywall_email`).
 
-I PDF sono controllati (firma `%PDF`) e salvati in `<data_dir>/files/<anno>/<doi>.pdf` con SHA-256 nel database. Stato per file: `ok`, `no_entitlement`, `not_oa`, `not_available`, `error`; `--retry` ritenta gli stati indicati. `--dry-run` mostra in anticipo quanti file e quanti DOI Elsevier sono coinvolti.
+I file vengono scritti in streaming (memoria costante anche per PDF molto grandi; una connessione interrotta viene ripresa), controllati (firma `%PDF`) e salvati in `<data_dir>/files/<anno>/<doi>.pdf` con SHA-256 nel database. Stato per file: `ok`, `no_entitlement`, `not_oa`, `not_available`, `error`; `--retry` ritenta gli stati indicati. `--dry-run` mostra in anticipo quanti file e quanti DOI Elsevier sono coinvolti.
 
 ## Come funziona
 
@@ -175,6 +175,7 @@ internal/store       SQLite
 internal/service     Backend condiviso (locale) e gestione dei task
 internal/remote      Backend via HTTP
 internal/api         server REST/SSE, token, OpenAPI
+internal/selftest    verifica delle API reali
 internal/tui         interfaccia testuale (Bubble Tea)
 gui/                 interfaccia grafica (Fyne), modulo separato
 ```
@@ -188,10 +189,10 @@ I test coprono, tra l'altro, riprese dopo interruzione, quote, autenticazione e 
 
 ## Limiti noti
 
-- Parser e flussi sono verificati solo contro il simulatore, non contro le API reali di Elsevier.
-- Nei documenti non arricchiti compare solo il primo autore (`dc:creator`): usare `enrich` per l'elenco completo.
-- Le stime di quota usano valori tipici finché non si leggono gli header reali.
-- Dalla GUI le impostazioni si applicano al riavvio e il salvataggio riscrive il file di configurazione senza i commenti del modello.
+- Parser e flussi sono verificati contro il simulatore, non ancora contro le API reali di Elsevier: `scopuseye selftest` li controlla sulla propria chiave con pochissime chiamate e, con `--save`, conserva le risposte per correggere eventuali differenze.
+- Con la vista STANDARD la ricerca restituisce solo l'autore principale (`dc:creator`): l'elenco completo arriva con `enrich` o con la vista COMPLETE (8 volte più chiamate). Il dettaglio del documento lo segnala.
+- Finché Elsevier non ha restituito gli header di quota, le stime usano valori tipici e lo dicono.
+- Salvare le impostazioni dalla GUI riscrive il file di configurazione con i suoi commenti esplicativi; i commenti scritti a mano non si conservano.
 
 ## Note d'uso dei dati Elsevier
 
@@ -211,7 +212,7 @@ scopuseye — Guido Cauli.
 
 A client for the Scopus and Elsevier APIs built for **massive, resumable bibliographic extraction**: searches in native Scopus query syntax, abstracts, reference lists and PDF/XML full text where your access allows it. One Go core, four interfaces: command line, terminal UI (TUI), graphical UI (GUI) and a REST API.
 
-> **Status: 0.4.0-dev, no release published.** Parsers and flows are verified against a simulated Scopus server shipped in this repo (`internal/mockscopus`); they have not yet been exercised against the real Elsevier APIs. See [Known limitations](#known-limitations).
+> **Status: 0.5.0-dev, no release published.** Parsers and flows are verified against a simulated Scopus server shipped in this repo (`internal/mockscopus`); they have not yet been exercised against the real Elsevier APIs. See [Known limitations](#known-limitations).
 
 ## Why
 
@@ -280,17 +281,17 @@ scopuseye fetch  --job 1 --min-cited 10 --limit 500 --wait
 scopuseye export --job 1 -f bibtex -o pan.bib
 ```
 
-Suggested first run against the real APIs: `search --count-only`, then `enrich --limit 5`, then `fetch --dry-run` and `fetch --limit 20`.
+Suggested first run against the real APIs: `scopuseye selftest` (about four calls: search, record parsing, abstract with references, Elsevier full-text access, Unpaywall; `--save DIR` keeps the raw responses for diagnosis). Then `enrich --limit 5`, `fetch --dry-run` and `fetch --limit 20`.
 
-Run `scopuseye` with no arguments for the command list. Main ones: `search`, `estimate`, `job new|list|status|run|rm`, `enrich`, `fetch`, `show <eid|doi>`, `export`, `stats`, `quota [--refresh|--forget]`, `tui`, `serve`, `token add|list|rm`. (Command output and messages are in Italian.)
+Run `scopuseye` with no arguments for the command list. Main ones: `search`, `estimate`, `job new|list|status|run|rm`, `enrich`, `fetch`, `show <eid|doi>`, `export`, `stats`, `quota [--refresh|--forget]`, `selftest`, `tui`, `serve`, `token add|list|rm`. (Command output and messages are in Italian.)
 
 ## Interfaces
 
 The core (`internal/service`) exposes a single `Backend` interface, implemented locally and by an HTTP client: the CLI, TUI, GUI and API all use it the same way.
 
-**TUI** — `scopuseye tui`. Tabs for Jobs, Documents, Search and Status: job progress, document filters and sorting, detail view with abstract and references, quotas, running tasks with their log. Against a remote server: `SCOPUSEYE_TOKEN=... scopuseye tui --remote https://host:8480`.
+**TUI** — `scopuseye tui`. Tabs for Jobs, Documents, Search and Status. It covers day-to-day work: new jobs (optionally started at once), enrichment and full text with their options, output folder, export, document filters and sorting (also per job), detail view with abstract and references, saving full text, estimates and view choice in search, quotas and tasks with their log. `?` lists every key; the mouse scrolls lists and switches tabs. Quitting with tasks running asks for confirmation (locally they are interrupted, resumably). Against a remote server: `SCOPUSEYE_TOKEN=... scopuseye tui --remote https://host:8480` (exports and files are saved on the local computer).
 
-**GUI** — `scopuseye-gui`. Reaches every CLI function except starting the server: search, estimate, jobs, enrichment, full text, document detail, export, quotas, settings and API tokens. Dialogs are real, movable windows; the rest of the interface is never blurred or dimmed. The layout adapts to tiling window managers. Options: `--profile`, `--remote`, `--token`. The interface language is Italian.
+**GUI** — `scopuseye-gui`. Reaches every CLI function except starting the server: search, estimate, jobs, enrichment, full text, document detail, export, quotas, settings and API tokens. Dialogs are real, movable windows; the rest of the interface is never blurred or dimmed. The layout adapts to tiling window managers. Settings apply immediately, without a restart; the Help menu can run the API check. Options: `--profile`, `--remote`, `--token`. The interface language is Italian.
 
 **API** — REST/JSON with SSE events for task progress and an embedded OpenAPI spec at `/api/v1/openapi.yaml`:
 
@@ -324,7 +325,7 @@ For each DOI:
 1. **Elsevier** (ScienceDirect Article Retrieval), only where your institution's subscription entitles you (DOIs with prefix 10.1016);
 2. if not authorised, or if the publisher is another one, the **open-access versions** reported by Unpaywall (needs `unpaywall_email`).
 
-PDFs are checked (`%PDF` signature) and stored at `<data_dir>/files/<year>/<doi>.pdf` with a SHA-256 in the database. Per-file status: `ok`, `no_entitlement`, `not_oa`, `not_available`, `error`; `--retry` retries the statuses you name. `--dry-run` shows beforehand how many files and Elsevier DOIs are involved.
+Files are written in streaming (constant memory even for very large PDFs; an interrupted connection is retried), checked (`%PDF` signature) and stored at `<data_dir>/files/<year>/<doi>.pdf` with a SHA-256 in the database. Per-file status: `ok`, `no_entitlement`, `not_oa`, `not_available`, `error`; `--retry` retries the statuses you name. `--dry-run` shows beforehand how many files and Elsevier DOIs are involved.
 
 ## How it works
 
@@ -362,6 +363,7 @@ internal/store       SQLite
 internal/service     shared local Backend and task management
 internal/remote      HTTP Backend
 internal/api         REST/SSE server, tokens, OpenAPI
+internal/selftest    real-API check
 internal/tui         terminal UI (Bubble Tea)
 gui/                 graphical UI (Fyne), separate module
 ```
@@ -375,10 +377,10 @@ Tests cover, among other things, resuming after interruption, quotas, API authen
 
 ## Known limitations
 
-- Parsers and flows are verified only against the simulator, not the real Elsevier APIs.
-- Documents that have not been enriched show only the first author (`dc:creator`): run `enrich` for the full list.
-- Quota estimates use typical values until real headers have been seen.
-- In the GUI, settings apply on restart, and saving rewrites the configuration file without the template's comments.
+- Parsers and flows are verified against the simulator, not yet against the real Elsevier APIs: `scopuseye selftest` checks them on your own key with very few calls and, with `--save`, keeps the responses so any difference can be fixed.
+- With the STANDARD view, search returns only the first author (`dc:creator`): the full list comes with `enrich` or the COMPLETE view (8 times more calls). The document detail says so.
+- Until Elsevier has returned quota headers, estimates use typical values and say so.
+- Saving settings from the GUI rewrites the configuration file with its explanatory comments; hand-written comments are not kept.
 
 ## Elsevier data terms
 

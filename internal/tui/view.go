@@ -37,6 +37,23 @@ func (m *Model) View() string {
 	if m.w == 0 {
 		return "avvio…"
 	}
+	return clip(m.view(), m.w, m.h)
+}
+
+// clip garantisce che nessuna riga superi il terminale (anche le finestre
+// sovrapposte e il titolo) e che le righe non siano più dell'altezza.
+func clip(s string, w, h int) string {
+	ls := strings.Split(s, "\n")
+	if h > 0 && len(ls) > h {
+		ls = ls[:h]
+	}
+	for i, l := range ls {
+		ls[i] = ansi.Truncate(l, w, "…")
+	}
+	return strings.Join(ls, "\n")
+}
+
+func (m *Model) view() string {
 	var b strings.Builder
 	b.WriteString(stTitle.Render(version.Banner()) + "\n")
 	b.WriteString(m.tabs() + "\n")
@@ -58,6 +75,10 @@ func (m *Model) View() string {
 	b.WriteString(strings.Join(lines, "\n") + "\n")
 	b.WriteString(m.footer())
 	out := b.String()
+	if m.help {
+		box := stBox.Width(min(m.w-4, 86)).Render(stTitle.Render("Comandi") + "\n\n" + helpText + "\n\n" + stDim.Render("un tasto qualsiasi per chiudere"))
+		return lipgloss.Place(m.w, m.h, lipgloss.Center, lipgloss.Center, box)
+	}
 	if m.errDlg != "" {
 		box := stBox.BorderForeground(lipgloss.Color("196")).Width(min(m.w-6, 70)).
 			Render(stErr.Render("Errore") + "\n\n" + m.errDlg + "\n\n" + stDim.Render("Invio per chiudere"))
@@ -99,20 +120,24 @@ func (m *Model) tabs() string {
 func (m *Model) footer() string {
 	help := ""
 	switch {
-	case m.formOn:
-		help = "Tab campo · Invio avanti/crea · Esc annulla"
+	case m.fm != nil:
+		help = formHelp()
+	case m.ask != nil:
+		help = "s conferma · un altro tasto annulla"
 	case m.sc == scJobs:
-		help = "n nuovo · x avvia · e arricchisci · f full text · d elimina · Invio dettaglio · q esci"
+		help = "n nuovo · x avvia · e arricchisci · f full text · o cartella · w esporta · d elimina · Invio dettaglio · ? aiuto"
 	case m.sc == scJobDetail:
-		help = "Esc indietro"
+		help = "x avvia · e arricchisci · f full text · o cartella · w esporta · d elimina · Esc indietro"
 	case m.sc == scDocs:
-		help = "/ cerca · s ordine · c citazioni · a arricchiti · p PDF · x azzera · ←/→ pagine · Invio dettaglio"
+		help = "/ cerca · s ordine · c citazioni · a arricchiti · p PDF · J job · x azzera · ←→ pagine · w esporta · Invio dettaglio"
 	case m.sc == scDocDetail:
-		help = "↑/↓ scorri · Esc indietro"
+		help = "↑↓ PgSu/PgGiù scorri · s salva full text · Esc indietro"
+	case m.sc == scSearch && m.sedit:
+		help = "scrivi la query · Invio cerca · Esc fine modifica (poi 1-4, e, v, l…) · Tab scheda successiva"
 	case m.sc == scSearch:
-		help = "Invio cerca · / nuova query · n crea job da questa query · Esc"
+		help = "/ nuova query · Invio dettaglio · e stima · v vista · l quanti · n crea job · ? aiuto"
 	case m.sc == scInfo:
-		help = "↑/↓ task · c annulla task · u azzera quote · r aggiorna"
+		help = "↑↓ task · c annulla task · u azzera quote · r aggiorna · ? aiuto"
 	}
 	st := m.status
 	if st == "" {
@@ -121,10 +146,26 @@ func (m *Model) footer() string {
 	return trunc(st, m.w) + "\n" + stDim.Render(trunc(help, m.w))
 }
 
+const helpText = `Schede: 1 Job · 2 Documenti · 3 Cerca · 4 Stato (anche Tab o clic sulla scheda)
+Ovunque: ? aiuto · q esci · ↑↓ (o j k, rotella) muovi · g/G inizio/fine
+
+Job: n nuovo job · Invio dettaglio · x avvia o riprendi · e arricchisci (opzioni)
+     f full text (formati, fonti, ritenta) · o cartella di output · w esporta · d elimina
+Documenti: / testo · s ordine · c citazioni minime · a arricchiti · p con PDF
+     J filtra per job · x azzera filtri · ←→ pagine · Invio dettaglio · w esporta
+Dettaglio documento: s salva il full text · PgSu/PgGiù scorri · Esc indietro
+Cerca: / scrivi la query · Invio cerca · e stima · v vista STANDARD/COMPLETE
+     l numero di risultati · Invio su un risultato: dettaglio · n crea job
+Stato: ↑↓ scegli task e vedi il log · c annulla · u azzera lo stato delle quote
+
+Moduli: Tab/↑↓ campo · ←→ o spazio scelta · spazio casella · Invio avanti
+     Ctrl+S conferma · Esc annulla
+Uscendo con task in corso (in locale) vengono interrotti: lo stato è salvato.`
+
 func (m *Model) body() string {
 	switch {
-	case m.formOn:
-		return m.formView()
+	case m.fm != nil:
+		return m.formSpecView()
 	case m.sc == scJobs:
 		return m.jobsView()
 	case m.sc == scJobDetail:
@@ -140,18 +181,21 @@ func (m *Model) body() string {
 	}
 }
 
-func (m *Model) formView() string {
-	var b strings.Builder
-	b.WriteString(stTitle.Render("Nuovo job") + "\n\n")
-	for i, in := range m.form {
-		mark := "  "
-		if i == m.formIdx {
-			mark = "▸ "
-		}
-		b.WriteString(mark + pad(in.label+":", 30) + in.view(m.w-36, i == m.formIdx) + "\n")
+// bodyRoom: righe disponibili per il corpo della schermata.
+func (m *Model) bodyRoom() int { return max(3, m.h-4) }
+
+// visible restituisce l'intervallo di n righe da mostrare in room righe,
+// tenendo visibile il cursore cur (al centro quando possibile).
+func visible(cur, n, room int) (from, to int) {
+	if room <= 0 || n <= 0 {
+		return 0, 0
 	}
-	b.WriteString("\n" + stDim.Render("Con anno iniziale e finale il job viene diviso per anno: parti più piccole, riprese più rapide."))
-	return b.String()
+	if n <= room {
+		return 0, n
+	}
+	from = cur - room/2
+	from = max(0, min(from, n-room))
+	return from, from + room
 }
 
 func statusStyle(s string) string {
@@ -173,7 +217,9 @@ func (m *Model) jobsView() string {
 	var b strings.Builder
 	b.WriteString(stDim.Render(pad("ID", 5)+pad("STATO", 14)+pad("AVANZ.", 18)+pad("PARTI", 8)+"NOME / QUERY") + "\n")
 	qw := max(10, m.w-48)
-	for i, j := range m.jobs {
+	from, to := visible(m.jcur, len(m.jobs), m.bodyRoom()-lines(&b))
+	for i := from; i < to; i++ {
+		j := m.jobs[i]
 		prog := fmt.Sprintf("%d/%d", j.Fetched, j.Total)
 		if j.Total <= 0 {
 			prog = fmt.Sprintf("%d/?", j.Fetched)
@@ -228,12 +274,25 @@ func (m *Model) jobDetailView() string {
 	b.WriteString(fmt.Sprintf("Documenti: %d  arricchiti: %d  non disponibili: %d  riferimenti: %d\n\n",
 		d.Stats.Docs, d.Stats.Enriched, d.Stats.Unavailable, d.Stats.Refs))
 	b.WriteString(stDim.Render(pad("PARTE", 16)+pad("SCARICATI", 14)+"AVANZAMENTO") + "\n")
-	for _, p := range d.Parts {
+	pfrom, pto := visible(0, len(d.Parts), m.bodyRoom()-lines(&b))
+	if pto < len(d.Parts) { // riga di riepilogo per le parti non visibili
+		pto = max(pfrom, pto-1)
+	}
+	for _, p := range d.Parts[pfrom:pto] {
 		mark := " "
 		if p.Done {
 			mark = "✓"
 		}
 		b.WriteString(fmt.Sprintf("%s %s%s%s\n", mark, pad(trunc(p.Label, 14), 15), pad(fmt.Sprintf("%d/%d", p.Fetched, p.Total), 14), bar(p.Fetched, p.Total, 30)))
+	}
+	if pto < len(d.Parts) {
+		done := 0
+		for _, p := range d.Parts[pto:] {
+			if p.Done {
+				done++
+			}
+		}
+		b.WriteString(stDim.Render(fmt.Sprintf("  … altre %d parti (%d completate)", len(d.Parts)-pto, done)) + "\n")
 	}
 	return b.String()
 }
@@ -267,7 +326,9 @@ func (m *Model) docsView() string {
 	}
 	b.WriteString(stDim.Render(fmt.Sprintf("%d–%d di %d", m.dq.Offset+1, m.dq.Offset+len(m.dpage.Docs), tot)) + "\n")
 	tw := max(10, m.w-46)
-	for i, d := range m.dpage.Docs {
+	dfrom, dto := visible(m.dcur, len(m.dpage.Docs), m.bodyRoom()-lines(&b))
+	for i := dfrom; i < dto; i++ {
+		d := m.dpage.Docs[i]
 		e := " "
 		if d.Enriched == 1 {
 			e = "✓"
@@ -356,16 +417,22 @@ func (m *Model) docDetailView() string {
 func (m *Model) searchView() string {
 	var b strings.Builder
 	b.WriteString("Query Scopus: " + m.sq.view(m.w-16, m.sedit) + "\n")
+	b.WriteString(stDim.Render(fmt.Sprintf("vista %s (v) · risultati da mostrare %d (l)", searchViews[m.sview], searchLimits[m.slimit])) + "\n")
 	if m.sbusy {
-		b.WriteString(stWarn.Render("ricerca in corso…") + "\n")
+		b.WriteString(stWarn.Render("in corso…") + "\n")
+	}
+	if m.sinfo != "" {
+		b.WriteString(wrapText(m.sinfo, m.w) + "\n")
 	}
 	if m.sres == nil {
 		b.WriteString("\n" + stDim.Render("Esempio: TITLE-ABS-KEY(\"machine learning\") AND AFFILCOUNTRY(Italy)"))
 		return b.String()
 	}
-	b.WriteString(stDim.Render(fmt.Sprintf("%d risultati totali, mostrati i primi %d. Premi n per creare un job di estrazione completa.", m.sres.Total, len(m.sres.Docs))) + "\n")
+	b.WriteString(stDim.Render(fmt.Sprintf("%d risultati totali, mostrati %d. Invio: dettaglio · n: job di estrazione completa.", m.sres.Total, len(m.sres.Docs))) + "\n")
 	tw := max(10, m.w-34)
-	for i, d := range m.sres.Docs {
+	from, to := visible(m.scur, len(m.sres.Docs), m.bodyRoom()-lines(&b))
+	for i := from; i < to; i++ {
+		d := m.sres.Docs[i]
 		plain := fmt.Sprintf("%-5d %5d %-14s %s", d.Year, d.CitedBy, trunc(d.Creator, 14), trunc(d.Title, tw))
 		if i == m.scur {
 			b.WriteString(stSel.Render(pad(trunc(plain, m.w), m.w)) + "\n")
@@ -401,7 +468,9 @@ func (m *Model) infoView() string {
 	if len(m.tasks) == 0 {
 		b.WriteString(stDim.Render("  nessun task in questa sessione del server") + "\n")
 	}
-	for i, t := range m.tasks {
+	tfrom, tto := visible(m.logTask, len(m.tasks), min(8, max(1, m.bodyRoom()-lines(&b)-4)))
+	for i := tfrom; i < tto; i++ {
+		t := m.tasks[i]
 		line := fmt.Sprintf("%-6s %-8s job %-3d %-13s %s", t.ID, t.Kind, t.JobID, t.Status, trunc(t.Summary+t.Error, max(10, m.w-50)))
 		if i == m.logTask {
 			b.WriteString(stSel.Render(pad(trunc(line, m.w), m.w)) + "\n")
@@ -420,3 +489,27 @@ func (m *Model) infoView() string {
 }
 
 func lipglossWidth(s string) int { return lipgloss.Width(s) }
+
+// lines conta le righe già scritte in b.
+func lines(b *strings.Builder) int { return strings.Count(b.String(), "\n") }
+
+// wrapText va a capo sulle parole entro w colonne.
+func wrapText(t string, w int) string {
+	w = max(20, w)
+	var out []string
+	line := ""
+	for _, word := range strings.Fields(t) {
+		if line != "" && runewidth.StringWidth(line)+1+runewidth.StringWidth(word) > w {
+			out = append(out, line)
+			line = word
+		} else if line == "" {
+			line = word
+		} else {
+			line += " " + word
+		}
+	}
+	if line != "" {
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}

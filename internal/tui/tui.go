@@ -5,7 +5,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -79,9 +78,13 @@ type searchMsg struct {
 	err error
 }
 type actionMsg struct {
+	text   string
+	err    error
+	selJob int64 // se >0, seleziona il job dopo l'aggiornamento
+}
+type estimateMsg struct {
 	text string
 	err  error
-	// refresh dei dati dopo l'azione
 }
 
 // ---- modello ----
@@ -118,13 +121,18 @@ type Model struct {
 	sedit   bool
 	sbusy   bool
 	sjobFor string
+	sview   int    // 0 STANDARD, 1 COMPLETE
+	slimit  int    // indice in searchLimits
+	sinfo   string // esito di stima o conteggio
 
-	// form nuovo job
-	form    []input
-	formOn  bool
-	formIdx int
+	fm   *form // modulo aperto
+	ask  *ask  // conferma in attesa (s/n)
+	help bool  // finestra di aiuto
 
-	confirm string // "del:<id>"
+	// Remote: lavora su un server remoto (i percorsi delle cartelle di output
+	// sono relativi alla sua radice; esportazioni e file si salvano qui).
+	Remote  bool
+	pendSel int64 // job da selezionare al prossimo aggiornamento
 
 	logTask int
 	logID   string
@@ -219,6 +227,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case jobsMsg:
 		if v.err == nil {
 			m.jobs = v.jobs
+			if m.pendSel > 0 { // dopo una creazione: seleziona il nuovo job
+				for i, j := range m.jobs {
+					if j.ID == m.pendSel {
+						m.jcur = i
+					}
+				}
+				m.pendSel = 0
+			}
 			if m.jcur >= len(m.jobs) {
 				m.jcur = max(0, len(m.jobs)-1)
 			}
@@ -285,7 +301,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.status = stOK.Render(v.text)
 		}
-		return m, tea.Batch(m.loadJobs(), m.loadTasks())
+		if v.selJob > 0 {
+			m.pendSel = v.selJob
+		}
+		cmds := []tea.Cmd{m.loadJobs(), m.loadTasks()}
+		if m.sc == scJobDetail && m.detail != nil {
+			cmds = append(cmds, m.loadJobDetail(m.detail.Job.ID))
+		}
+		return m, tea.Batch(cmds...)
+	case askMsg:
+		m.confirmThen(v.msg, v.yes)
+	case estimateMsg:
+		m.sbusy = false
+		if v.err != nil {
+			m.errDlg = "Stima: " + v.err.Error()
+			break
+		}
+		m.sinfo = v.text
+	case tea.MouseMsg:
+		return m.mouse(v)
 	case tea.KeyMsg:
 		return m.key(v)
 	}
@@ -299,22 +333,15 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if m.confirm != "" {
-		id, _ := strconv.ParseInt(strings.TrimPrefix(m.confirm, "del:"), 10, 64)
-		m.confirm = ""
-		if k.String() == "s" || k.String() == "y" {
-			return m, func() tea.Msg {
-				if err := m.be.DeleteJob(m.ctx(), id); err != nil {
-					return actionMsg{err: err}
-				}
-				return actionMsg{text: fmt.Sprintf("job %d eliminato", id)}
-			}
-		}
-		m.status = "annullato"
+	if m.help {
+		m.help = false
 		return m, nil
 	}
-	if m.formOn {
-		return m.formKey(k)
+	if m.ask != nil {
+		return m.askKey(k)
+	}
+	if m.fm != nil {
+		return m.formKeySpec(k)
 	}
 	if m.sc == scDocs && m.dedit {
 		return m.docFilterKey(k)
@@ -324,10 +351,13 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	switch k.String() {
 	case "ctrl+c", "q":
-		if m.sc == scJobDetail || m.sc == scDocDetail {
+		if k.String() == "q" && (m.sc == scJobDetail || m.sc == scDocDetail) {
 			break
 		}
-		return m, tea.Quit
+		return m.quit()
+	case "?":
+		m.help = true
+		return m, nil
 	case "1", "2", "3", "4":
 		m.sc = screen(k.String()[0] - '1')
 		m.status = ""
@@ -348,6 +378,11 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch k.String() {
 		case "esc", "q", "backspace":
 			m.sc = scJobs
+		default:
+			if m.detail != nil {
+				j := m.detail.Job
+				return m.jobAction(k.String(), &j)
+			}
 		}
 	case scDocs:
 		return m.docsKey(k)
@@ -363,6 +398,12 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.dscroll += max(1, m.h-6)
 		case "pgup":
 			m.dscroll = max(0, m.dscroll-(m.h-6))
+		case "home", "g":
+			m.dscroll = 0
+		case "s":
+			if m.doc != nil {
+				m.saveFileForm(m.doc)
+			}
 		}
 	case scSearch:
 		return m.searchResKey(k)
@@ -386,31 +427,89 @@ func (m *Model) jobsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.jcur = min(m.jcur+1, max(0, len(m.jobs)-1))
 	case "up", "k":
 		m.jcur = max(0, m.jcur-1)
+	case "home", "g":
+		m.jcur = 0
+	case "end", "G":
+		m.jcur = max(0, len(m.jobs)-1)
 	case "enter":
 		if j != nil {
 			return m, m.loadJobDetail(j.ID)
 		}
 	case "n":
 		m.openForm("", "")
-	case "x":
-		if j != nil {
-			return m, m.jobTask(service.TaskJobRun, j, "job")
-		}
-	case "e":
-		if j != nil {
-			return m, m.jobTask(service.TaskEnrich, j, "arricchimento")
-		}
-	case "f":
-		if j != nil {
-			return m, m.jobTask(service.TaskFetch, j, "download full text")
-		}
-	case "d":
-		if j != nil {
-			m.confirm = fmt.Sprintf("del:%d", j.ID)
-			m.status = stWarn.Render(fmt.Sprintf("Eliminare il job %d (i documenti restano)? s/n", j.ID))
-		}
 	case "r":
 		return m, m.loadJobs()
+	default:
+		if j != nil {
+			return m.jobAction(k.String(), j)
+		}
+	}
+	return m, nil
+}
+
+// jobAction: azioni su un job, dalla lista o dal dettaglio.
+func (m *Model) jobAction(key string, j *store.Job) (tea.Model, tea.Cmd) {
+	switch key {
+	case "x":
+		return m, m.startTask(service.TaskReq{Kind: service.TaskJobRun, JobID: j.ID}, fmt.Sprintf("job %d", j.ID))
+	case "e":
+		m.enrichForm(j)
+	case "f":
+		m.fetchForm(j)
+	case "o":
+		m.outDirForm(j)
+	case "w":
+		m.exportForm(j)
+	case "d":
+		id := j.ID
+		m.confirmThen(fmt.Sprintf("Eliminare il job %d (i documenti restano)?", id), func() tea.Msg {
+			if err := m.be.DeleteJob(m.ctx(), id); err != nil {
+				return actionMsg{err: err}
+			}
+			return actionMsg{text: fmt.Sprintf("job %d eliminato", id)}
+		})
+		if m.sc == scJobDetail {
+			m.sc = scJobs
+		}
+	}
+	return m, nil
+}
+
+// quit: con task in corso in locale chiede conferma (uscendo si interrompono,
+// riprendibili); con un server remoto i task continuano sul server.
+func (m *Model) quit() (tea.Model, tea.Cmd) {
+	n := 0
+	for _, t := range m.tasks {
+		if t.Status == service.TaskRunning {
+			n++
+		}
+	}
+	if n > 0 && !m.Remote {
+		m.confirmThen(fmt.Sprintf("%d task in corso: uscendo vengono interrotti (lo stato è salvato, si riprendono). Uscire?", n), tea.Quit)
+		return m, nil
+	}
+	return m, tea.Quit
+}
+
+// mouse: rotella per scorrere, clic sulle schede.
+func (m *Model) mouse(v tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if m.fm != nil || m.ask != nil || m.errDlg != "" || m.help {
+		return m, nil
+	}
+	switch {
+	case v.Button == tea.MouseButtonWheelUp:
+		return m.key(tea.KeyMsg{Type: tea.KeyUp})
+	case v.Button == tea.MouseButtonWheelDown:
+		return m.key(tea.KeyMsg{Type: tea.KeyDown})
+	case v.Button == tea.MouseButtonLeft && v.Action == tea.MouseActionPress && v.Y == 1:
+		x := 0
+		for i, n := range tabNames {
+			w := lipgloss.Width(stTabOff.Render(fmt.Sprintf("%d %s", i+1, n)))
+			if v.X >= x && v.X < x+w {
+				return m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{rune('1' + i)}})
+			}
+			x += w
+		}
 	}
 	return m, nil
 }

@@ -12,45 +12,6 @@ import (
 	"github.com/guidocauli/scopuseye/internal/store"
 )
 
-func (m *Model) jobTask(kind string, j *store.Job, what string) tea.Cmd {
-	r := service.TaskReq{Kind: kind, JobID: j.ID}
-	if kind == service.TaskFetch {
-		r.Formats = []string{"pdf"}
-	}
-	return m.startTask(r, what)
-}
-
-// ---- form nuovo job ----
-
-func (m *Model) openForm(query, name string) {
-	m.form = []input{newInput("Query Scopus", query), newInput("Nome", name), newInput("Dal anno (vuoto = tutti)", ""),
-		newInput("Al anno", ""), newInput("Vista (STANDARD|COMPLETE)", "COMPLETE"),
-		newInput("Cartella di output (vuota = predefinita)", "")}
-	m.formOn, m.formIdx = true, 0
-}
-
-func (m *Model) formKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch k.Type {
-	case tea.KeyEsc:
-		m.formOn = false
-		return m, nil
-	case tea.KeyTab, tea.KeyDown:
-		m.formIdx = (m.formIdx + 1) % len(m.form)
-		return m, nil
-	case tea.KeyShiftTab, tea.KeyUp:
-		m.formIdx = (m.formIdx + len(m.form) - 1) % len(m.form)
-		return m, nil
-	case tea.KeyEnter:
-		if m.formIdx < len(m.form)-1 {
-			m.formIdx++
-			return m, nil
-		}
-		return m.submitForm()
-	}
-	m.form[m.formIdx].handle(k)
-	return m, nil
-}
-
 func atoiOr0(s string) (int, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -59,35 +20,15 @@ func atoiOr0(s string) (int, error) {
 	return strconv.Atoi(s)
 }
 
-func (m *Model) submitForm() (tea.Model, tea.Cmd) {
-	yf, e1 := atoiOr0(m.form[2].String())
-	yt, e2 := atoiOr0(m.form[3].String())
-	if e1 != nil || e2 != nil {
-		m.errDlg = "Gli anni devono essere numeri"
-		return m, nil
-	}
-	req := service.NewJobReq{Query: strings.TrimSpace(m.form[0].String()), Name: strings.TrimSpace(m.form[1].String()),
-		View: strings.TrimSpace(m.form[4].String()), Split: "none", YearFrom: yf, YearTo: yt,
-		OutputDir: strings.TrimSpace(m.form[5].String())}
-	if yf > 0 && yt > 0 {
-		req.Split = "year"
-	}
-	m.formOn = false
-	return m, func() tea.Msg {
-		id, err := m.be.NewJob(m.ctx(), req)
-		if err != nil {
-			return actionMsg{err: err}
-		}
-		return actionMsg{text: fmt.Sprintf("job %d creato: premi x per avviarlo", id)}
-	}
-}
-
 // ---- documenti ----
 
 func (m *Model) docFilterKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.Type {
 	case tea.KeyEsc:
 		m.dedit = false
+	case tea.KeyTab:
+		m.dedit = false
+		m.sc = (m.sc + 1) % 4
 	case tea.KeyEnter:
 		m.dedit = false
 		m.dq.Text, m.dq.Offset = strings.TrimSpace(m.dfilter.String()), 0
@@ -145,6 +86,30 @@ func (m *Model) docsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.dcur = 0
 			return m, m.loadDocs()
 		}
+	case "J": // filtro per job: tutti, poi ogni job in ordine
+		next := int64(0)
+		for i, j := range m.jobs {
+			if j.ID == m.dq.JobID && i+1 < len(m.jobs) {
+				next = m.jobs[i+1].ID
+			}
+		}
+		if m.dq.JobID == 0 && len(m.jobs) > 0 {
+			next = m.jobs[0].ID
+		}
+		m.dq.JobID, m.dq.Offset, m.dcur = next, 0, 0
+		return m, m.loadDocs()
+	case "w":
+		var j *store.Job
+		for i := range m.jobs {
+			if m.jobs[i].ID == m.dq.JobID {
+				j = &m.jobs[i]
+			}
+		}
+		m.exportForm(j)
+	case "home", "g":
+		m.dcur = 0
+	case "end", "G":
+		m.dcur = max(0, n-1)
 	case "x":
 		m.dq = store.DocQuery{Sort: "-cited", Limit: m.dq.Limit}
 		m.dfilter = newInput("Filtro", "")
@@ -165,17 +130,19 @@ func (m *Model) docsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) searchKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.Type {
 	case tea.KeyEsc:
-		if m.sres != nil {
-			m.sedit = false
-		}
+		m.sedit = false // esce dalla modifica anche senza risultati
+	case tea.KeyTab:
+		m.sedit = false
+		m.sc = (m.sc + 1) % 4
 	case tea.KeyEnter:
 		q := strings.TrimSpace(m.sq.String())
 		if q == "" || m.sbusy {
 			return m, nil
 		}
-		m.sbusy = true
+		m.sbusy, m.sinfo = true, ""
+		view, limit := searchViews[m.sview], searchLimits[m.slimit]
 		return m, func() tea.Msg {
-			r, err := m.be.Search(m.ctx(), service.SearchReq{Query: q, Limit: 25})
+			r, err := m.be.Search(m.ctx(), service.SearchReq{Query: q, View: view, Limit: limit})
 			return searchMsg{r, err}
 		}
 	default:
@@ -192,6 +159,10 @@ func (m *Model) searchResKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "/", "i":
 		m.sedit = true
+	case "home", "g":
+		m.scur = 0
+	case "end", "G":
+		m.scur = max(0, n-1)
 	case "down", "j":
 		m.scur = min(m.scur+1, max(0, n-1))
 	case "up", "k":
@@ -201,9 +172,41 @@ func (m *Model) searchResKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.openForm(m.sjobFor, "")
 			m.sc = scJobs
 		}
+	case "enter":
+		if m.sres != nil && m.scur < n {
+			m.docFromSearch(m.sres.Docs[m.scur])
+		}
+	case "v":
+		m.sview = (m.sview + 1) % len(searchViews)
+	case "l":
+		m.slimit = (m.slimit + 1) % len(searchLimits)
+	case "e":
+		q := strings.TrimSpace(m.sq.String())
+		if q == "" || m.sbusy {
+			break
+		}
+		m.sbusy = true
+		view := searchViews[m.sview]
+		return m, func() tea.Msg {
+			e, err := m.be.Estimate(m.ctx(), service.EstimateReq{Query: q, View: view})
+			if err != nil {
+				return estimateMsg{err: err}
+			}
+			t := fmt.Sprintf("%d risultati. Estrazione (%s): ~%d chiamate, %.1f settimane di quota Search. Arricchimento: ~%d chiamate, %.1f settimane.",
+				e.Total, view, e.SearchCalls, e.SearchWeeks, e.EnrichCalls, e.EnrichWeeks)
+			if n := e.QuotaNote(); n != "" {
+				t += " Nota: " + n + "."
+			}
+			return estimateMsg{text: t}
+		}
 	}
 	return m, nil
 }
+
+var (
+	searchViews  = []string{"STANDARD", "COMPLETE"}
+	searchLimits = []int{25, 100, 200}
+)
 
 // ---- stato ----
 
