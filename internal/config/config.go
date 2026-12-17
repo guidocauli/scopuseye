@@ -108,10 +108,11 @@ func Load() (*Config, error) {
 	if c.DefaultProfile == "" {
 		c.DefaultProfile = "default"
 	}
+	if d := os.Getenv("SCOPUSEYE_DATA"); d != "" { // l'ambiente prevale sul file
+		c.DataDir = d
+	}
 	if c.DataDir == "" {
-		if d := os.Getenv("SCOPUSEYE_DATA"); d != "" {
-			c.DataDir = d
-		} else if h, err := os.UserHomeDir(); err == nil {
+		if h, err := os.UserHomeDir(); err == nil {
 			c.DataDir = filepath.Join(h, ".local", "share", "scopuseye")
 		} else {
 			c.DataDir = "."
@@ -123,10 +124,14 @@ func Load() (*Config, error) {
 
 // Resolve restituisce il profilo attivo, applicando gli override da ambiente.
 func (c *Config) Resolve(name string) (Profile, string, error) {
+	explicit := name != ""
 	if name == "" {
 		name = c.DefaultProfile
 	}
-	pr := c.Profiles[name]
+	pr, known := c.Profiles[name]
+	if explicit && !known && len(c.Profiles) > 0 {
+		return pr, name, fmt.Errorf("profilo %q inesistente in %s", name, Path())
+	}
 	if v := os.Getenv("SCOPUSEYE_APIKEY"); v != "" {
 		pr.APIKey = v
 	}

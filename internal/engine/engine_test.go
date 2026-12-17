@@ -380,6 +380,7 @@ func setupFetch(t *testing.T, m *mockscopus.Mock) (*Engine, *store.Store) {
 	t.Helper()
 	e, st := setup(t, m)
 	e.OA = oa.New(m.URL+"/unpaywall/v2", "ricerca@example.org")
+	e.OA.AllowPrivate = true
 	e.OA.HostGap, e.OA.BackoffBase = time.Millisecond, time.Millisecond
 	e.FilesDir = filepath.Join(t.TempDir(), "files")
 	return e, st

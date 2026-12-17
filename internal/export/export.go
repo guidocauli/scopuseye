@@ -61,10 +61,20 @@ func (c *csvW) Add(d model.Document) error {
 	if len(au) == 0 && d.Creator != "" {
 		au = []string{d.Creator}
 	}
-	return c.w.Write([]string{d.EID, d.DOI, d.Title, d.Creator, d.Source, d.ISSN, d.CoverDate,
+	return c.w.Write([]string{d.EID, d.DOI, cell(d.Title), cell(d.Creator), cell(d.Source), d.ISSN, d.CoverDate,
 		itoa(d.Year), itoa(d.CitedBy), d.Subtype, boolStr(d.OpenAccess),
-		strings.Join(d.Keywords, "; "), strings.Join(au, "; "), strings.Join(af, "; "),
-		d.Abstract, itoa(len(d.Refs)), itoa(d.Enriched)})
+		cell(strings.Join(d.Keywords, "; ")), cell(strings.Join(au, "; ")), cell(strings.Join(af, "; ")),
+		cell(d.Abstract), itoa(len(d.Refs)), itoa(d.Enriched)})
+}
+
+// cell neutralizza le formule nei fogli di calcolo (CSV injection): i testi
+// vengono da terzi e una cella che inizia con = + - @ verrebbe eseguita da
+// Excel o LibreOffice. Si antepone un apostrofo, come raccomanda OWASP.
+func cell(s string) string {
+	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+		return "'" + s
+	}
+	return s
 }
 func (c *csvW) Close() error { c.w.Flush(); return c.w.Error() }
 
@@ -155,10 +165,22 @@ func (b *bibW) key(d model.Document) string {
 		k = last + "nd"
 	}
 	b.used[k]++
-	if n := b.used[k]; n > 1 { // chiave duplicata: suffisso a, b, c…
-		k += string(rune('a' + (n-2)%26))
+	if n := b.used[k]; n > 1 { // chiave duplicata: suffisso a…z, aa, ab…
+		k += suffix(n - 2)
 	}
 	return k
+}
+
+// suffix: 0 -> a, 25 -> z, 26 -> aa, 27 -> ab… (mai ripetuto).
+func suffix(i int) string {
+	var b []byte
+	for {
+		b = append([]byte{byte('a' + i%26)}, b...)
+		i = i/26 - 1
+		if i < 0 {
+			return string(b)
+		}
+	}
 }
 
 func stripAccents(s string) string {
@@ -171,7 +193,7 @@ func stripAccents(s string) string {
 // bibEscape protegge i caratteri speciali di BibTeX nei valori tra graffe.
 func bibEscape(s string) string {
 	s = strings.NewReplacer(`\`, `\textbackslash{}`, `{`, `\{`, `}`, `\}`, `&`, `\&`, `%`, `\%`, `$`, `\$`,
-		`#`, `\#`, `_`, `\_`).Replace(s)
+		`#`, `\#`, `_`, `\_`, `~`, `\textasciitilde{}`, `^`, `\textasciicircum{}`).Replace(s)
 	return strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\r' || r == '\t' {
 			return ' '
@@ -198,7 +220,11 @@ func (b *bibW) Add(d model.Document) error {
 	if d.Year > 0 {
 		field("year", itoa(d.Year))
 	}
-	field("doi", d.DOI)
+	// il DOI è verbatim in biblatex (e nei pacchetti doi/url): niente escape,
+	// solo le graffe, che chiuderebbero il campo
+	if doi := strings.NewReplacer("{", "", "}", "", "\n", "", "\r", "").Replace(d.DOI); doi != "" {
+		fmt.Fprintf(&sb, "  doi = {%s},\n", doi)
+	}
 	field("issn", d.ISSN)
 	field("keywords", strings.Join(d.Keywords, ", "))
 	field("abstract", d.Abstract)

@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/guidocauli/scopuseye/internal/version"
@@ -45,9 +47,115 @@ type Client struct {
 	HostGap time.Duration
 	// BackoffBase per i retry su 429/5xx.
 	BackoffBase time.Duration
+	// AllowPrivate consente di scaricare PDF da indirizzi privati, loopback o
+	// link-local. Di norma è falso: gli URL dei PDF vengono da Unpaywall (dati
+	// di terzi) e un server scopuseye non deve diventare un tramite verso la
+	// rete interna. Serve solo con il simulatore locale.
+	AllowPrivate bool
 
-	mu   sync.Mutex
-	next map[string]time.Time
+	mu      sync.Mutex
+	next    map[string]time.Time
+	pdfOnce sync.Once
+	pdfHTTP *http.Client
+}
+
+// ErrPrivateHost: URL di un PDF che punta a un indirizzo non pubblico.
+var ErrPrivateHost = errors.New("indirizzo non pubblico: download rifiutato")
+
+var cgnat = &net.IPNet{IP: net.IP{100, 64, 0, 0}, Mask: net.CIDRMask(10, 32)}
+
+func publicIP(ip net.IP) bool {
+	return ip != nil && !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() &&
+		!ip.IsLinkLocalMulticast() && !ip.IsInterfaceLocalMulticast() && !ip.IsMulticast() &&
+		!ip.IsUnspecified() && !cgnat.Contains(ip)
+}
+
+// checkHost risolve host e rifiuta indirizzi non pubblici.
+func (c *Client) checkHost(ctx context.Context, host string) error {
+	if c.AllowPrivate {
+		return nil
+	}
+	h := host
+	if hh, _, err := net.SplitHostPort(host); err == nil {
+		h = hh
+	}
+	if ip := net.ParseIP(strings.Trim(h, "[]")); ip != nil {
+		if !publicIP(ip) {
+			return fmt.Errorf("%w (%s)", ErrPrivateHost, h)
+		}
+		return nil
+	}
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, h)
+	if err != nil {
+		return err
+	}
+	for _, a := range addrs {
+		if !publicIP(a.IP) {
+			return fmt.Errorf("%w (%s -> %s)", ErrPrivateHost, h, a.IP)
+		}
+	}
+	return nil
+}
+
+// pdfClient è il client dei download: controlla ogni redirect e, quando la
+// connessione è diretta, anche l'indirizzo effettivamente contattato.
+func (c *Client) pdfClient() *http.Client {
+	c.pdfOnce.Do(func() {
+		if c.AllowPrivate {
+			c.pdfHTTP = c.HTTP
+			return
+		}
+		d := &net.Dialer{Timeout: 30 * time.Second, Control: func(network, address string, _ syscall.RawConn) error {
+			h, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return err
+			}
+			if ip := net.ParseIP(h); ip != nil && !publicIP(ip) {
+				return fmt.Errorf("%w (%s)", ErrPrivateHost, h)
+			}
+			return nil
+		}}
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		// Con un proxy (HTTPS_PROXY/HTTP_PROXY) la connessione va al proxy, che
+		// può stare in rete interna: per quell'indirizzo il controllo all'atto
+		// della connessione non si applica (resta quello sul nome, prima).
+		proxies := map[string]bool{}
+		for _, probe := range []string{"https://example.org/", "http://example.org/"} {
+			r, _ := http.NewRequest(http.MethodGet, probe, nil)
+			if u, err := http.ProxyFromEnvironment(r); err == nil && u != nil {
+				port := u.Port()
+				if port == "" {
+					port = map[string]string{"https": "443", "socks5": "1080"}[u.Scheme]
+					if port == "" {
+						port = "80"
+					}
+				}
+				proxies[net.JoinHostPort(u.Hostname(), port)] = true
+			}
+		}
+		plain := &net.Dialer{Timeout: 30 * time.Second}
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if proxies[addr] {
+				return plain.DialContext(ctx, network, addr)
+			}
+			return d.DialContext(ctx, network, addr)
+		}
+		timeout := 120 * time.Second
+		if c.HTTP != nil && c.HTTP.Timeout > 0 {
+			timeout = c.HTTP.Timeout
+		}
+		c.pdfHTTP = &http.Client{Timeout: timeout, Transport: tr,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 10 {
+					return errors.New("troppi redirect")
+				}
+				if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+					return fmt.Errorf("redirect verso schema %q rifiutato", req.URL.Scheme)
+				}
+				return c.checkHost(req.Context(), req.URL.Host)
+			}}
+	})
+	return c.pdfHTTP
 }
 
 func New(baseURL, email string) *Client {
@@ -83,10 +191,15 @@ func (c *Client) pace(ctx context.Context, host string) error {
 	return ctx.Err()
 }
 
-func (c *Client) get(ctx context.Context, u string, accept string, limit int64) ([]byte, http.Header, error) {
+func (c *Client) get(ctx context.Context, hc *http.Client, u string, accept string, limit int64) ([]byte, http.Header, error) {
 	pu, err := url.Parse(u)
 	if err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
 		return nil, nil, fmt.Errorf("URL non valido: %q", u)
+	}
+	if hc != c.HTTP {
+		if err := c.checkHost(ctx, pu.Host); err != nil {
+			return nil, nil, err
+		}
 	}
 	var last error
 	for attempt := 0; attempt < 4; attempt++ {
@@ -99,10 +212,13 @@ func (c *Client) get(ctx context.Context, u string, accept string, limit int64) 
 		}
 		req.Header.Set("User-Agent", version.UserAgent())
 		req.Header.Set("Accept", accept)
-		resp, err := c.HTTP.Do(req)
+		resp, err := hc.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, nil, ctx.Err()
+			}
+			if errors.Is(err, ErrPrivateHost) {
+				return nil, nil, err
 			}
 			last = err
 			if err := sleep(ctx, c.backoff(attempt, "")); err != nil {
@@ -116,6 +232,9 @@ func (c *Client) get(ctx context.Context, u string, accept string, limit int64) 
 		case resp.StatusCode == http.StatusOK:
 			if rerr != nil {
 				last = rerr
+				if err := sleep(ctx, c.backoff(attempt, "")); err != nil {
+					return nil, nil, err
+				}
 				continue
 			}
 			if int64(len(body)) > limit {
@@ -170,10 +289,10 @@ type uwLoc struct {
 // (la migliore per prima).
 func (c *Client) Lookup(ctx context.Context, doi string) (bool, []Location, error) {
 	if c.Email == "" {
-		return false, nil, errors.New("Unpaywall richiede un'email di contatto (unpaywall_email nel profilo)")
+		return false, nil, errors.New("unpaywall richiede un'email di contatto (unpaywall_email nel profilo)")
 	}
 	u := c.BaseURL + "/" + escapeDOI(doi) + "?email=" + url.QueryEscape(c.Email)
-	body, _, err := c.get(ctx, u, "application/json", 4<<20)
+	body, _, err := c.get(ctx, c.HTTP, u, "application/json", 4<<20)
 	if err != nil {
 		return false, nil, err
 	}
@@ -220,7 +339,7 @@ func IsPDF(b []byte) bool {
 
 // DownloadPDF scarica un PDF verificandone la firma.
 func (c *Client) DownloadPDF(ctx context.Context, u string) ([]byte, error) {
-	b, _, err := c.get(ctx, u, "application/pdf,*/*;q=0.5", MaxPDF)
+	b, _, err := c.get(ctx, c.pdfClient(), u, "application/pdf,*/*;q=0.5", MaxPDF)
 	if err != nil {
 		return nil, err
 	}

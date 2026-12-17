@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -18,7 +19,13 @@ import (
 	"github.com/guidocauli/scopuseye/internal/scopus"
 )
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db   *sql.DB
+	path string
+}
+
+// Path è il file del database.
+func (s *Store) Path() string { return s.path }
 
 const schemaV1 = `
 CREATE TABLE IF NOT EXISTS jobs(
@@ -95,10 +102,45 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("schema: %w", err)
 	}
-	return &Store{db: db}, nil
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("schema: %w", err)
+	}
+	return &Store{db: db, path: path}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+// migrate aggiunge le colonne introdotte dopo la prima versione dello schema.
+func migrate(db *sql.DB) error {
+	have := map[string]bool{}
+	rows, err := db.Query(`PRAGMA table_info(jobs)`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, typ string
+		var def any
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &def, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		have[name] = true
+	}
+	rows.Close()
+	for _, c := range []struct{ name, ddl string }{
+		{"lease_owner", `ALTER TABLE jobs ADD COLUMN lease_owner TEXT NOT NULL DEFAULT ''`},
+		{"lease_until", `ALTER TABLE jobs ADD COLUMN lease_until INTEGER NOT NULL DEFAULT 0`},
+	} {
+		if !have[c.name] {
+			if _, err := db.Exec(c.ddl); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 
 // ---- quote (implementa scopus.QuotaStore) ----
 
@@ -277,7 +319,12 @@ func scanDoc(r scanner) (model.Document, error) {
 
 // GetDoc legge un documento per EID oppure DOI; withRefs carica i riferimenti.
 func (s *Store) GetDoc(id string, withRefs bool) (*model.Document, error) {
-	row := s.db.QueryRow(`SELECT `+docCols+` FROM documents WHERE eid=? OR doi=? LIMIT 1`, id, id)
+	id = strings.TrimSpace(id)
+	if id == "" { // un id vuoto corrisponderebbe a ogni documento senza DOI
+		return nil, nil
+	}
+	// i DOI non distinguono maiuscole e minuscole
+	row := s.db.QueryRow(`SELECT `+docCols+` FROM documents WHERE eid=? OR (doi<>'' AND lower(doi)=lower(?)) LIMIT 1`, id, id)
 	d, err := scanDoc(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -317,45 +364,57 @@ type DocFilter struct {
 	WithRefs bool
 }
 
-// EachDoc scorre i documenti (ordinati per EID) chiamando fn.
+// eachDocBatch: documenti letti per volta da EachDoc.
+var eachDocBatch = 500
+
+// EachDoc scorre i documenti (ordinati per EID) chiamando fn. Legge a blocchi
+// (paginazione per chiave), così la memoria non cresce con il database; tra
+// un blocco e l'altro la connessione è libera per i riferimenti.
 func (s *Store) EachDoc(f DocFilter, fn func(model.Document) error) error {
-	q := `SELECT ` + docCols + ` FROM documents`
-	var args []any
-	if f.JobID > 0 {
-		q += ` WHERE eid IN (SELECT eid FROM job_docs WHERE job_id=?)`
-		args = append(args, f.JobID)
-	}
-	q += ` ORDER BY eid`
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		return err
-	}
-	var docs []model.Document
-	for rows.Next() {
-		d, err := scanDoc(rows)
+	last := ""
+	for {
+		q := `SELECT ` + docCols + ` FROM documents WHERE eid>?`
+		args := []any{last}
+		if f.JobID > 0 {
+			q += ` AND eid IN (SELECT eid FROM job_docs WHERE job_id=?)`
+			args = append(args, f.JobID)
+		}
+		q += ` ORDER BY eid LIMIT ?`
+		args = append(args, eachDocBatch)
+		rows, err := s.db.Query(q, args...)
 		if err != nil {
-			rows.Close()
 			return err
 		}
-		docs = append(docs, d)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for i := range docs {
-		if f.WithRefs && docs[i].Enriched == 1 {
-			r, err := s.refsOf(docs[i].EID)
+		docs := make([]model.Document, 0, eachDocBatch)
+		for rows.Next() {
+			d, err := scanDoc(rows)
 			if err != nil {
+				rows.Close()
 				return err
 			}
-			docs[i].Refs = r
+			docs = append(docs, d)
 		}
-		if err := fn(docs[i]); err != nil {
+		rows.Close()
+		if err := rows.Err(); err != nil {
 			return err
 		}
+		for i := range docs {
+			if f.WithRefs && docs[i].Enriched == 1 {
+				r, err := s.refsOf(docs[i].EID)
+				if err != nil {
+					return err
+				}
+				docs[i].Refs = r
+			}
+			if err := fn(docs[i]); err != nil {
+				return err
+			}
+		}
+		if len(docs) < eachDocBatch {
+			return nil
+		}
+		last = docs[len(docs)-1].EID
 	}
-	return nil
 }
 
 // PendingTarget è un documento da arricchire.

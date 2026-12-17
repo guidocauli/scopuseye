@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -351,6 +352,10 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 			w.Header().Set("Retry-After", strconv.Itoa(int(d.Seconds())+1))
 		}
 		writeErr(w, 429, "quota_exhausted", qe.Error())
+	case errors.As(err, &he) && he.Status == 400:
+		// tipicamente una query Scopus non valida: il messaggio di Elsevier
+		// serve all'utente per correggerla (non contiene segreti)
+		writeErr(w, 400, "invalid_query", "Elsevier: "+elsevierMessage(he))
 	case errors.As(err, &he):
 		writeErr(w, 502, "upstream_error", fmt.Sprintf("risposta non valida da Elsevier (HTTP %d)", he.Status))
 	case errors.Is(err, context.Canceled):
@@ -359,6 +364,30 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		s.log.Error("errore interno", "method", r.Method, "path", r.URL.Path, "err", err)
 		writeErr(w, 500, "internal", "errore interno")
 	}
+}
+
+// elsevierMessage estrae il testo d'errore dal corpo di Elsevier
+// (service-error.status.statusText) o, in mancanza, ne dà un estratto.
+func elsevierMessage(he *scopus.HTTPError) string {
+	var b struct {
+		SE struct {
+			Status struct {
+				Text string `json:"statusText"`
+			} `json:"status"`
+		} `json:"service-error"`
+	}
+	if json.Unmarshal([]byte(he.Body), &b) == nil && b.SE.Status.Text != "" {
+		return truncate(b.SE.Status.Text, 300)
+	}
+	return truncate(strings.TrimSpace(he.Body), 300)
+}
+
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
 }
 
 // decode legge un corpo JSON rigoroso (campi sconosciuti e dati extra rifiutati).
@@ -499,10 +528,32 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	ext := strings.ToLower(format)
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="scopuseye-export.%s"`, ext))
-	if err := s.svc.Export(r.Context(), w, format, int64(job), refs); err != nil {
-		// intestazioni già inviate: si può solo troncare e registrare
+	cw := &countingWriter{w: w}
+	if err := s.svc.Export(r.Context(), cw, ext, int64(job), refs); err != nil {
+		if cw.n == 0 && !cw.wrote {
+			w.Header().Del("Content-Disposition")
+			s.fail(w, r, err)
+			return
+		}
+		// risposta già iniziata: si interrompe la connessione invece di
+		// chiudere il flusso normalmente, così il client vede un errore e non
+		// scambia un file troncato per un'esportazione completa
 		s.log.Error("export interrotto", "err", err)
+		panic(http.ErrAbortHandler)
 	}
+}
+
+type countingWriter struct {
+	w     http.ResponseWriter
+	n     int64
+	wrote bool
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	c.wrote = true
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
 }
 
 func (s *Server) file(w http.ResponseWriter, r *http.Request) {
@@ -525,10 +576,13 @@ func (s *Server) file(w http.ResponseWriter, r *http.Request) {
 	}, name)
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
-	if f, ok := rc.(interface {
-		Stat() (fs interface{ Size() int64 }, err error)
-	}); ok {
-		_ = f
+	if f, ok := rc.(interface{ Stat() (os.FileInfo, error) }); ok {
+		if st, err := f.Stat(); err == nil {
+			w.Header().Set("Content-Length", strconv.FormatInt(st.Size(), 10))
+		}
 	}
-	_, _ = io.Copy(w, rc)
+	if _, err := io.Copy(w, rc); err != nil && r.Context().Err() == nil {
+		s.log.Error("invio file interrotto", "err", err)
+		panic(http.ErrAbortHandler)
+	}
 }

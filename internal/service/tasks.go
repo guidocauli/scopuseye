@@ -96,6 +96,13 @@ func (m *taskMgr) conflicting(r TaskReq) *task {
 	return nil
 }
 
+// runningJob restituisce il task job_run in corso per jobID, se c'è.
+func (m *taskMgr) runningJob(jobID int64) *task {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.conflicting(TaskReq{Kind: TaskJobRun, JobID: jobID})
+}
+
 // StartTask avvia in background un'operazione lunga.
 func (s *Service) StartTask(_ context.Context, r TaskReq) (*TaskInfo, error) {
 	if err := s.validateTask(&r); err != nil {
@@ -120,7 +127,7 @@ func (s *Service) StartTask(_ context.Context, r TaskReq) (*TaskInfo, error) {
 	go func() {
 		defer m.wg.Done()
 		defer cancel()
-		summary, err := s.runTask(ctx, t, r)
+		summary, err := s.safeRun(ctx, t, r)
 		t.mu.Lock()
 		t.info.Ended = time.Now()
 		t.info.Summary = summary
@@ -177,6 +184,9 @@ func (s *Service) validateTask(r *TaskReq) error {
 		if j == nil {
 			return fmt.Errorf("%w: job %d", ErrNotFound, r.JobID)
 		}
+		if j.Status == "running" && s.tasks.runningJob(r.JobID) == nil {
+			return fmt.Errorf("%w: il job %d è in esecuzione in un altro processo", ErrConflict, r.JobID)
+		}
 	case TaskEnrich, TaskFetch:
 		if r.JobID < 0 {
 			return invalid("job_id non valido")
@@ -190,6 +200,20 @@ func (s *Service) validateTask(r *TaskReq) error {
 		}
 	default:
 		return invalid("kind %q non valido (%s|%s|%s)", r.Kind, TaskJobRun, TaskEnrich, TaskFetch)
+	}
+	// senza API key si possono solo consultare i dati locali; il download
+	// del solo open access non usa le API Elsevier.
+	if s.Client == nil {
+		oaOnly := r.Kind == TaskFetch && len(r.Sources) > 0
+		for _, x := range r.Sources {
+			oaOnly = oaOnly && x == "oa"
+		}
+		if !oaOnly {
+			return ErrNoClient
+		}
+		if s.OA == nil {
+			return invalid("la fonte open access richiede unpaywall_email nel profilo")
+		}
 	}
 	if r.Limit < 0 || r.MinCited < 0 || r.YearFrom < 0 || r.YearTo < 0 || (r.YearTo > 0 && r.YearTo < r.YearFrom) {
 		return invalid("parametri numerici non validi")
@@ -217,6 +241,17 @@ func (s *Service) validateTask(r *TaskReq) error {
 		}
 	}
 	return nil
+}
+
+// safeRun esegue il task trasformando un eventuale panic in errore: un
+// difetto in un task non deve far cadere server, GUI o TUI.
+func (s *Service) safeRun(ctx context.Context, t *task, r TaskReq) (summary string, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = fmt.Errorf("errore interno nel task: %v", rec)
+		}
+	}()
+	return s.runTask(ctx, t, r)
 }
 
 func (s *Service) engineFor(t *task, wait bool) *engine.Engine {

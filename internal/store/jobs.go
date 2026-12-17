@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/guidocauli/scopuseye/internal/model"
@@ -59,7 +60,7 @@ func (s *Store) CreateJob(name, query, view, split string, parts []PartSpec) (in
 	return id, tx.Commit()
 }
 
-const jobSel = `SELECT j.id,j.name,j.query,j.view,j.split,j.status,j.error,j.resume_at,j.created,j.updated,
+const jobSel = `SELECT j.id,j.name,j.query,j.view,j.split,j.status,j.error,j.resume_at,j.created,j.updated,j.lease_until,
  (SELECT COUNT(*) FROM job_parts WHERE job_id=j.id),
  (SELECT COUNT(*) FROM job_parts WHERE job_id=j.id AND done=1),
  (SELECT COALESCE(SUM(fetched),0) FROM job_parts WHERE job_id=j.id),
@@ -68,9 +69,13 @@ const jobSel = `SELECT j.id,j.name,j.query,j.view,j.split,j.status,j.error,j.res
 
 func scanJob(r scanner) (Job, error) {
 	var j Job
-	var resume, cr, up int64
-	err := r.Scan(&j.ID, &j.Name, &j.Query, &j.View, &j.Split, &j.Status, &j.Error, &resume, &cr, &up,
+	var resume, cr, up, lease int64
+	err := r.Scan(&j.ID, &j.Name, &j.Query, &j.View, &j.Split, &j.Status, &j.Error, &resume, &cr, &up, &lease,
 		&j.Parts, &j.PartsDone, &j.Fetched, &j.Total)
+	// "running" con il lease scaduto: il processo che lo eseguiva è terminato
+	if j.Status == "running" && lease < time.Now().Unix() {
+		j.Status, j.Error = "paused", "interrotto (il processo che lo eseguiva è terminato)"
+	}
 	if resume > 0 {
 		j.ResumeAt = time.Unix(resume, 0)
 	}
@@ -106,8 +111,54 @@ func (s *Store) ListJobs() ([]Job, error) {
 	return out, rows.Err()
 }
 
+// ErrJobBusy: il job è in esecuzione (in questo o in un altro processo).
+var ErrJobBusy = errors.New("il job è in esecuzione")
+
+// DeleteJob elimina un job che non è in esecuzione.
 func (s *Store) DeleteJob(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM jobs WHERE id=?`, id)
+	res, err := s.db.Exec(`DELETE FROM jobs WHERE id=? AND lease_until<?`, id, time.Now().Unix())
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		var x int
+		if s.db.QueryRow(`SELECT 1 FROM jobs WHERE id=?`, id).Scan(&x) == nil {
+			return ErrJobBusy
+		}
+	}
+	return nil
+}
+
+// AcquireJob prende in esclusiva un job per ttl: fallisce con ErrJobBusy se
+// un altro esecutore ne ha un lease valido.
+func (s *Store) AcquireJob(id int64, owner string, ttl time.Duration) error {
+	now := time.Now()
+	res, err := s.db.Exec(`UPDATE jobs SET lease_owner=?,lease_until=? WHERE id=? AND (lease_until<? OR lease_owner=?)`,
+		owner, now.Add(ttl).Unix(), id, now.Unix(), owner)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrJobBusy
+	}
+	return nil
+}
+
+// RenewJob prolunga il lease; ErrJobBusy se nel frattempo è passato ad altri.
+func (s *Store) RenewJob(id int64, owner string, ttl time.Duration) error {
+	res, err := s.db.Exec(`UPDATE jobs SET lease_until=? WHERE id=? AND lease_owner=?`, time.Now().Add(ttl).Unix(), id, owner)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrJobBusy
+	}
+	return nil
+}
+
+// ReleaseJob rilascia il lease (se è ancora di owner).
+func (s *Store) ReleaseJob(id int64, owner string) error {
+	_, err := s.db.Exec(`UPDATE jobs SET lease_owner='',lease_until=0 WHERE id=? AND lease_owner=?`, id, owner)
 	return err
 }
 
@@ -178,4 +229,9 @@ func (s *Store) SavePage(part Part, docs []model.Document, nextCursor string, to
 func (s *Store) ResetPartCursor(partID int64) error {
 	_, err := s.db.Exec(`UPDATE job_parts SET cursor='',fetched=0 WHERE id=?`, partID)
 	return err
+}
+
+// ForceLease assegna il lease a owner senza controlli (solo per i test).
+func (s *Store) ForceLease(id int64, owner string, ttl time.Duration) {
+	_, _ = s.db.Exec(`UPDATE jobs SET lease_owner=?,lease_until=? WHERE id=?`, owner, time.Now().Add(ttl).Unix(), id)
 }

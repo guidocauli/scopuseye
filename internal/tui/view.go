@@ -150,7 +150,7 @@ func (m *Model) formView() string {
 		}
 		b.WriteString(mark + pad(in.label+":", 30) + in.view(m.w-36, i == m.formIdx) + "\n")
 	}
-	b.WriteString("\n" + stDim.Render("Con anno iniziale e finale il job viene diviso per anno (necessario oltre ~5000 risultati)."))
+	b.WriteString("\n" + stDim.Render("Con anno iniziale e finale il job viene diviso per anno: parti più piccole, riprese più rapide."))
 	return b.String()
 }
 

@@ -206,7 +206,12 @@ func (s *Service) DeleteJob(_ context.Context, id int64) error {
 		}
 	}
 	s.tasks.mu.Unlock()
-	return s.Store.DeleteJob(id)
+	if err := s.Store.DeleteJob(id); errors.Is(err, store.ErrJobBusy) {
+		return fmt.Errorf("%w: il job %d è in esecuzione in un altro processo", ErrConflict, id)
+	} else if err != nil {
+		return err
+	}
+	return nil
 }
 
 func (s *Service) Docs(_ context.Context, q store.DocQuery) (*DocPage, error) {
@@ -261,10 +266,10 @@ func (s *Service) Export(ctx context.Context, w io.Writer, format string, jobID 
 		}
 		return ew.Add(d)
 	})
-	if cerr := ew.Close(); err == nil {
-		err = cerr
+	if err != nil {
+		return err // niente Close: non si scrive (né si svuota il buffer) dopo un errore
 	}
-	return err
+	return ew.Close()
 }
 
 // File apre un full text salvato. Il percorso viene sempre dal database e
@@ -282,8 +287,11 @@ func (s *Service) File(_ context.Context, eid, format string) (io.ReadCloser, st
 			continue
 		}
 		p, err := safeUnder(s.FilesDir, r.Path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, "", fmt.Errorf("%w: il file non è più su disco", ErrNotFound)
+		}
 		if err != nil {
-			return nil, "", fmt.Errorf("percorso file non valido per %s", eid)
+			return nil, "", fmt.Errorf("%w: il file di %s è fuori dalla directory dei dati (scaricato con fetch --dir?) e non viene servito", ErrNotFound, eid)
 		}
 		f, err := os.Open(p)
 		if err != nil {

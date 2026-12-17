@@ -50,6 +50,7 @@ func newRig(t *testing.T, n int) *rig {
 	c.Quotas = st
 	c.BackoffBase = time.Millisecond
 	o := oa.New(mk.URL+"/unpaywall/v2", "x@example.org")
+	o.AllowPrivate = true
 	o.HostGap = time.Millisecond
 	svc := service.New(st, c, o, filepath.Join(dir, "files"))
 	t.Cleanup(svc.Close)

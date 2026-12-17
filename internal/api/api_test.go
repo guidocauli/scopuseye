@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -57,6 +58,7 @@ func newEnv(t *testing.T, n int, withClient bool, origins ...string) *env {
 		c.Quotas = st
 		c.BackoffBase = time.Millisecond
 		o = oa.New(e.mock.URL+"/unpaywall/v2", "x@example.org")
+		o.AllowPrivate = true
 		o.HostGap = time.Millisecond
 	}
 	e.svc = service.New(st, c, o, e.filesDir)
@@ -772,5 +774,81 @@ func TestJSONFieldNames(t *testing.T) {
 		if _, ok := est[k]; !ok || r.StatusCode != 200 {
 			t.Errorf("estimate: campo %q assente (%d %s)", k, r.StatusCode, b)
 		}
+	}
+}
+
+// Senza API key i task che usano Elsevier vanno rifiutati (prima: panic che
+// faceva cadere l'intero server).
+func TestTasksWithoutAPIKey(t *testing.T) {
+	e := newEnv(t, 5, true)
+	ctx := context.Background()
+	id, _ := e.svc.NewJob(ctx, service.NewJobReq{Query: "TITLE(x)"})
+	ti, _ := e.svc.StartTask(ctx, service.TaskReq{Kind: service.TaskJobRun, JobID: id})
+	waitTask(t, e.svc, ti.ID)
+	e.svc.Client = nil
+	for _, body := range []map[string]any{{"kind": "enrich"}, {"kind": "job_run", "job_id": id}, {"kind": "fetch"},
+		{"kind": "fetch", "sources": []string{"elsevier", "oa"}}} {
+		if r, b := e.do("POST", "/tasks", e.rw, body); r.StatusCode != 503 || !strings.Contains(string(b), "no_api_key") {
+			t.Errorf("%v: %d %s", body, r.StatusCode, b)
+		}
+	}
+	// solo open access: consentito senza API key
+	r, b := e.do("POST", "/tasks", e.rw, map[string]any{"kind": "fetch", "sources": []string{"oa"}})
+	if r.StatusCode != 202 {
+		t.Fatalf("fetch solo OA: %d %s", r.StatusCode, b)
+	}
+	var ti2 service.TaskInfo
+	json.Unmarshal(b, &ti2)
+	if fin := waitTask(t, e.svc, ti2.ID); fin.Status != service.TaskDone {
+		t.Fatalf("fetch solo OA: %+v", fin)
+	}
+	if r, _ := e.do("GET", "/health", ""); r.StatusCode != 200 {
+		t.Fatal("server non più raggiungibile")
+	}
+}
+
+// Una query rifiutata da Elsevier arriva al client come 400 con il motivo.
+func TestInvalidQueryMessage(t *testing.T) {
+	e := newEnv(t, 3, true)
+	r, b := e.do("POST", "/search", e.rw, map[string]any{"query": "ERRORE(x"})
+	if r.StatusCode != 400 || !strings.Contains(string(b), "Error translating query") || strings.Contains(string(b), "KEY") {
+		t.Fatalf("%d %s", r.StatusCode, b)
+	}
+	var inv *service.InvalidError
+	if _, err := e.remote().Search(context.Background(), service.SearchReq{Query: "ERRORE(x"}); !errors.As(err, &inv) {
+		t.Fatalf("client remoto: %v", err)
+	}
+}
+
+// Un'esportazione che fallisce a metà non deve sembrare completa al client.
+func TestExportFailureIsVisible(t *testing.T) {
+	e := newEnv(t, 700, true)
+	ctx := context.Background()
+	id, _ := e.svc.NewJob(ctx, service.NewJobReq{Query: "TITLE(x)"})
+	ti, _ := e.svc.StartTask(ctx, service.TaskReq{Kind: service.TaskJobRun, JobID: id})
+	waitTask(t, e.svc, ti.ID)
+	// riga illeggibile oltre il primo blocco di lettura
+	db, err := sql.Open("sqlite", e.st.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE documents SET year='non-numero' WHERE eid='2-s2.0-1650'`); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	err = e.remote().Export(ctx, &buf, "jsonl", 0, false)
+	if err == nil {
+		t.Fatalf("esportazione troncata (%d byte) senza errore", buf.Len())
+	}
+	if buf.Len() == 0 {
+		t.Fatal("atteso un inizio di risposta prima dell'errore")
+	}
+	// errore prima di ogni byte: risposta d'errore normale
+	db.Exec(`UPDATE documents SET year='non-numero' WHERE eid='2-s2.0-1000'`)
+	r, b := e.do("GET", "/export?format=csv", e.ro)
+	_ = r
+	if r.StatusCode == 200 && !strings.Contains(string(b), "eid,doi") {
+		t.Fatalf("risposta: %d %.80s", r.StatusCode, b)
 	}
 }

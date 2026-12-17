@@ -174,6 +174,7 @@ func openApp(profile string, needClient bool) (*app, error) {
 		a.client = scopus.New(pr.BaseURL, pr.APIKey, pr.InstToken, pr.RPS)
 		a.client.Quotas = st
 		a.oa = oa.New(os.Getenv("SCOPUSEYE_UNPAYWALL_URL"), pr.UnpaywallEmail)
+		a.oa.AllowPrivate = os.Getenv("SCOPUSEYE_OA_ALLOW_PRIVATE") == "1"
 	}
 	return a, nil
 }

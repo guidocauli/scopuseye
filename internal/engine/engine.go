@@ -4,6 +4,8 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -84,7 +86,13 @@ func NewJob(st *store.Store, name, query, view, split string, yearFrom, yearTo i
 
 // RunJob esegue (o riprende) un job fino al termine, alla sospensione per
 // quota o all'annullamento del contesto.
+// errNoClient: operazione Elsevier senza client configurato.
+var errNoClient = errors.New("client Elsevier non configurato (API key mancante)")
+
 func (e *Engine) RunJob(ctx context.Context, jobID int64) error {
+	if e.Client == nil {
+		return errNoClient
+	}
 	job, err := e.Store.GetJob(jobID)
 	if err != nil {
 		return err
@@ -92,10 +100,39 @@ func (e *Engine) RunJob(ctx context.Context, jobID int64) error {
 	if job == nil {
 		return fmt.Errorf("job %d inesistente", jobID)
 	}
+	// lease: un solo esecutore per job, anche tra processi diversi
+	owner := newOwner()
+	if err := e.Store.AcquireJob(jobID, owner, leaseTTL); err != nil {
+		if errors.Is(err, store.ErrJobBusy) {
+			return fmt.Errorf("job %d: %w (in questo o in un altro processo)", jobID, err)
+		}
+		return err
+	}
+	defer e.Store.ReleaseJob(jobID, owner)
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	go func() {
+		t := time.NewTicker(leaseTTL / 4)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if err := e.Store.RenewJob(jobID, owner, leaseTTL); errors.Is(err, store.ErrJobBusy) {
+					cancel(errLeaseLost)
+					return
+				}
+			}
+		}
+	}()
 	if err := e.Store.SetJobStatus(jobID, "running", "", time.Time{}); err != nil {
 		return err
 	}
 	runErr := e.runParts(ctx, job)
+	if errors.Is(context.Cause(ctx), errLeaseLost) {
+		runErr = errLeaseLost
+	}
 	switch {
 	case runErr == nil:
 		_ = e.Store.SetJobStatus(jobID, "done", "", time.Time{})
@@ -110,6 +147,17 @@ func (e *Engine) RunJob(ctx context.Context, jobID int64) error {
 		_ = e.Store.SetJobStatus(jobID, "error", runErr.Error(), time.Time{})
 	}
 	return runErr
+}
+
+// leaseTTL: durata del lease di un job; viene rinnovato ogni leaseTTL/4.
+var leaseTTL = 2 * time.Minute
+
+var errLeaseLost = errors.New("esecuzione del job presa da un altro processo: interrotta")
+
+func newOwner() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 func (e *Engine) runParts(ctx context.Context, job *store.Job) error {
@@ -211,6 +259,9 @@ type EnrichResult struct{ OK, Unavailable, Failed, Remaining int }
 // per primi). Si ferma, senza errori fatali, a quota esaurita.
 func (e *Engine) Enrich(ctx context.Context, o EnrichOpts) (EnrichResult, error) {
 	var res EnrichResult
+	if e.Client == nil {
+		return res, errNoClient
+	}
 	if o.Workers <= 0 {
 		o.Workers = 4
 	}
@@ -226,6 +277,7 @@ func (e *Engine) Enrich(ctx context.Context, o EnrichOpts) (EnrichResult, error)
 	var mu sync.Mutex
 	var firstErr error
 	var wg sync.WaitGroup
+	consecutive := 0
 	fail := func(err error) {
 		mu.Lock()
 		if firstErr == nil {
@@ -243,6 +295,7 @@ func (e *Engine) Enrich(ctx context.Context, o EnrichOpts) (EnrichResult, error)
 					state, err := e.enrichOne(ctx, t)
 					if err == nil {
 						mu.Lock()
+						consecutive = 0
 						if state == 1 {
 							res.OK++
 						} else {
@@ -256,18 +309,39 @@ func (e *Engine) Enrich(ctx context.Context, o EnrichOpts) (EnrichResult, error)
 						break
 					}
 					var qe *scopus.QuotaError
-					if errors.As(err, &qe) && e.Wait {
-						if werr := e.waitUntil(ctx, qe); werr != nil {
-							fail(werr)
+					if errors.As(err, &qe) {
+						if e.Wait {
+							if werr := e.waitUntil(ctx, qe); werr != nil {
+								fail(werr)
+								break
+							}
+							continue // stesso documento dopo il reset
 						}
-						continue // stesso documento dopo il reset
+						fail(err) // la quota esaurita è una pausa, non un errore
+						break
 					}
-					if ctx.Err() == nil && !errors.As(err, &qe) {
-						mu.Lock()
-						res.Failed++ // la quota esaurita è una pausa, non un errore
-						mu.Unlock()
+					if ctx.Err() != nil {
+						break
 					}
-					fail(err)
+					if fatalForRun(err) {
+						fail(err)
+						break
+					}
+					// errore di un solo documento: si registra e si prosegue; il
+					// documento resta da arricchire e sarà ritentato al prossimo giro
+					mu.Lock()
+					res.Failed++
+					consecutive++
+					nfail, ncons := res.Failed, consecutive
+					mu.Unlock()
+					if nfail <= 20 {
+						e.logf("%s: %v", t.EID, err)
+					} else if nfail == 21 {
+						e.logf("altri errori non mostrati")
+					}
+					if ncons >= maxConsecutiveFailures {
+						fail(fmt.Errorf("%d errori consecutivi, arricchimento interrotto (ultimo: %w)", ncons, err))
+					}
 					break
 				}
 			}
@@ -283,7 +357,7 @@ feed:
 	}
 	close(ch)
 	wg.Wait()
-	res.Remaining = len(targets) - res.OK - res.Unavailable
+	res.Remaining = len(targets) - res.OK - res.Unavailable - res.Failed
 	if firstErr != nil {
 		var qe *scopus.QuotaError
 		if errors.As(firstErr, &qe) {
@@ -294,6 +368,23 @@ feed:
 	return res, ctx.Err()
 }
 
+// storeError: errore del database locale (disco pieno, ecc.): ferma tutto.
+type storeError struct{ err error }
+
+func (s *storeError) Error() string { return "database: " + s.err.Error() }
+func (s *storeError) Unwrap() error { return s.err }
+
+// maxConsecutiveFailures: oltre questo numero di errori di fila il problema
+// non è dei singoli documenti (rete, servizio) e l'arricchimento si ferma.
+const maxConsecutiveFailures = 10
+
+// fatalForRun: errori che riguardano tutta l'esecuzione, non un documento.
+func fatalForRun(err error) bool {
+	var he *scopus.HTTPError
+	var se *storeError
+	return errors.Is(err, errNoClient) || errors.As(err, &se) || (errors.As(err, &he) && (he.Status == 401 || he.Status == 403))
+}
+
 // enrichOne arricchisce un documento. Restituisce lo stato salvato (1 ok,
 // 2 non disponibile). Un NotFound non è un errore: si registra e si prosegue.
 func (e *Engine) enrichOne(ctx context.Context, t store.PendingTarget) (int, error) {
@@ -302,17 +393,23 @@ func (e *Engine) enrichOne(ctx context.Context, t store.PendingTarget) (int, err
 		d, raw, err = e.Client.Abstract(ctx, t.DOI, true)
 	}
 	if errors.Is(err, scopus.ErrNotFound) {
-		return 2, e.Store.SaveEnrichment(t.EID, nil, 2)
+		if serr := e.Store.SaveEnrichment(t.EID, nil, 2); serr != nil {
+			return 0, &storeError{serr}
+		}
+		return 2, nil
 	}
 	if err != nil {
 		return 0, err
 	}
 	if raw != nil {
 		if perr := e.Store.PutRaw("abstract:"+t.EID, raw); perr != nil {
-			return 0, perr
+			return 0, &storeError{perr}
 		}
 	}
-	return 1, e.Store.SaveEnrichment(t.EID, d, 1)
+	if serr := e.Store.SaveEnrichment(t.EID, d, 1); serr != nil {
+		return 0, &storeError{serr}
+	}
+	return 1, nil
 }
 
 // Estimate stima le chiamate e le settimane di quota per un'estrazione.

@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -47,8 +46,13 @@ type Client struct {
 
 var _ service.Backend = (*Client)(nil)
 
+// New crea il client. Nessun timeout complessivo: esportazioni e file grandi
+// possono richiedere molto; si limitano invece la connessione e l'attesa
+// delle intestazioni di risposta.
 func New(base, token string) *Client {
-	return &Client{Base: strings.TrimRight(base, "/"), Token: token, HTTP: &http.Client{Timeout: 5 * time.Minute}}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = 5 * time.Minute // ricerche lunghe lato server
+	return &Client{Base: strings.TrimRight(base, "/"), Token: token, HTTP: &http.Client{Transport: tr}}
 }
 
 func (c *Client) req(ctx context.Context, method, path string, q url.Values, body any) (*http.Response, error) {
@@ -95,6 +99,9 @@ func decodeErr(resp *http.Response) error {
 	ae := &APIError{Status: resp.StatusCode, Code: eb.Error.Code, Message: eb.Error.Message}
 	if resp.StatusCode == 400 {
 		return &service.InvalidError{Msg: ae.Message}
+	}
+	if resp.StatusCode == 503 && eb.Error.Code == "no_api_key" {
+		return fmt.Errorf("%w (sul server)", service.ErrNoClient)
 	}
 	if resp.StatusCode == 429 && eb.Error.Code == "quota_exhausted" {
 		reset := time.Now().Add(time.Hour)
@@ -272,5 +279,3 @@ func (c *Client) File(ctx context.Context, eid, format string) (io.ReadCloser, s
 	}
 	return resp.Body, name, nil
 }
-
-var _ = errors.New

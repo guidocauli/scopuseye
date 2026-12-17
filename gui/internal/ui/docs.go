@@ -28,7 +28,6 @@ type docsTab struct {
 	q    store.DocQuery
 	page *service.DocPage
 	sel  int
-	gen  int64
 	busy atomic.Int64
 
 	text, from, to, minc *widget.Entry

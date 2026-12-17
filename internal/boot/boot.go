@@ -45,6 +45,7 @@ func OpenLocal(profile string) (*Opened, error) {
 		client = scopus.New(pr.BaseURL, pr.APIKey, pr.InstToken, pr.RPS)
 		client.Quotas = st
 		o = oa.New(os.Getenv("SCOPUSEYE_UNPAYWALL_URL"), pr.UnpaywallEmail)
+		o.AllowPrivate = os.Getenv("SCOPUSEYE_OA_ALLOW_PRIVATE") == "1"
 	} else {
 		warn = rerr.Error()
 	}

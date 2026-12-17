@@ -32,7 +32,7 @@ Estrarre decine di migliaia di record da Scopus con script ad hoc significa scon
 ## Funzioni
 
 - **Ricerca** con la sintassi nativa di Scopus (`TITLE-ABS-KEY(...)`, `AFFILCOUNTRY(...)`, `PUBYEAR > ...`), con stima preventiva di chiamate e settimane di quota.
-- **Job riprendibili**: cursore e documenti vengono salvati nella stessa transazione SQLite; Ctrl-C, riavvio, errori di rete o quota esaurita non fanno perdere nulla. Divisione automatica per anno per superare il limite di risultati per ricerca.
+- **Job riprendibili**: cursore e documenti vengono salvati nella stessa transazione SQLite; Ctrl-C, riavvio, errori di rete o quota esaurita non fanno perdere nulla. Paginazione a cursore (nessun limite di 5000 risultati come con l'offset) e, a scelta, divisione per anno in parti più piccole e più rapide da riprendere. Un job gira in un solo processo alla volta, anche se server e CLI condividono gli stessi dati.
 - **Arricchimento a priorità**: abstract, parole chiave, affiliazioni complete e riferimenti bibliografici, partendo dai documenti più citati.
 - **Full text**: PDF e XML da Elsevier (ScienceDirect) per le risorse a cui l'istituzione ha diritto, con ripiego sulle versioni open access indicate da Unpaywall. I PDF sono verificati e salvati con SHA-256.
 - **Quote** lette dagli header `X-RateLimit-*` e persistite: a quota esaurita il job si sospende (o attende il reset con `--wait`).
@@ -43,7 +43,7 @@ Estrarre decine di migliaia di record da Scopus con script ad hoc significa scon
 
 ## Compilare
 
-Richiede Go 1.26 o successivo (come indicato in `go.mod`). Il nucleo non usa CGO.
+Richiede Go 1.26 o successivo; il modulo indica la toolchain 1.26.12 (con le correzioni di sicurezza della libreria standard), che `go` scarica da solo se serve. Il nucleo non usa CGO.
 
 ```
 git clone https://github.com/guidocauli/scopuseye
@@ -135,7 +135,9 @@ I PDF sono controllati (firma `%PDF`) e salvati in `<data_dir>/files/<anno>/<doi
 - Percorsi dei file letti dal database sempre confinati nella directory dei dati (anche con link simbolici); i percorsi del server non compaiono nelle risposte dell'API.
 - Decodifica JSON rigorosa, limite di 1 MiB sul corpo delle richieste, confronto dei token a tempo costante, CORS per origine esatta, intestazioni di sicurezza e nessun dettaglio interno negli errori.
 - File di configurazione e dei token con permessi 0600, scritti in modo atomico.
-- L'API key non compare mai nei log né nelle risposte.
+- L'API key non compare mai nei log né nelle risposte, e viene tolta dalle richieste quando Elsevier rimanda (redirect) a un altro host.
+- I PDF open access (URL forniti da Unpaywall, quindi da terzi) non vengono scaricati da indirizzi privati, loopback o link-local, neanche tramite redirect.
+- Un job viene eseguito da un solo processo alla volta (lease nel database): server e CLI possono condividere gli stessi dati.
 
 ## Provare senza API key
 
@@ -144,7 +146,7 @@ go run ./cmd/mockscopus -n 500 &          # server Scopus simulato su 127.0.0.1:
 SCOPUSEYE_BASEURL=http://127.0.0.1:8099 SCOPUSEYE_APIKEY=x scopuseye search 'TITLE(x)'
 ```
 
-Il simulatore riproduce paginazione a cursore, quote, errori transitori, articoli ScienceDirect e un host di file open access, e serve anche per i test.
+Per scaricare i PDF dal simulatore (che gira su 127.0.0.1) serve `SCOPUSEYE_OA_ALLOW_PRIVATE=1`. Il simulatore riproduce paginazione a cursore, quote, errori transitori, articoli ScienceDirect e un host di file open access, e serve anche per i test.
 
 ## Architettura e sviluppo
 
@@ -202,7 +204,7 @@ Pulling tens of thousands of records out of Scopus with ad hoc scripts means fig
 ## Features
 
 - **Search** with native Scopus syntax (`TITLE-ABS-KEY(...)`, `AFFILCOUNTRY(...)`, `PUBYEAR > ...`), with an upfront estimate of calls and weeks of quota.
-- **Resumable jobs**: cursor and documents are saved in one SQLite transaction, so Ctrl-C, restarts, network errors or an exhausted quota lose nothing. Automatic split by year to get past the per-search result cap.
+- **Resumable jobs**: cursor and documents are saved in one SQLite transaction, so Ctrl-C, restarts, network errors or an exhausted quota lose nothing. Cursor pagination (no 5,000-result cap as with offset paging) and an optional split by year into smaller parts that resume faster. A job runs in one process at a time, even when a server and the CLI share the same data.
 - **Prioritised enrichment**: abstracts, keywords, full affiliations and reference lists, starting with the most cited documents.
 - **Full text**: PDF and XML from Elsevier (ScienceDirect) for resources your institution is entitled to, falling back to the open-access versions reported by Unpaywall. PDFs are validated and stored with a SHA-256.
 - **Quotas** read from `X-RateLimit-*` headers and persisted: when exhausted the job pauses (or waits for the reset with `--wait`).
@@ -213,7 +215,7 @@ Pulling tens of thousands of records out of Scopus with ad hoc scripts means fig
 
 ## Build
 
-Requires Go 1.26 or later (as set in `go.mod`). The core does not use CGO.
+Requires Go 1.26 or later; the module pins toolchain 1.26.12 (with the standard-library security fixes), which `go` fetches automatically if needed. The core does not use CGO.
 
 ```
 git clone https://github.com/guidocauli/scopuseye
@@ -305,7 +307,9 @@ PDFs are checked (`%PDF` signature) and stored at `<data_dir>/files/<year>/<doi>
 - File paths read from the database are always confined to the data directory (symlinks included); server-side paths never appear in API responses.
 - Strict JSON decoding, a 1 MiB request body limit, constant-time token comparison, exact-origin CORS, security headers and no internal details in errors.
 - Configuration and token files are mode 0600 and written atomically.
-- The API key never appears in logs or responses.
+- The API key never appears in logs or responses, and is stripped from requests when Elsevier redirects to another host.
+- Open-access PDFs (URLs supplied by Unpaywall, i.e. third-party data) are never downloaded from private, loopback or link-local addresses, redirects included.
+- A job is run by one process at a time (a lease in the database), so a server and the CLI can share the same data.
 
 ## Try it without an API key
 
@@ -314,7 +318,7 @@ go run ./cmd/mockscopus -n 500 &          # simulated Scopus server on 127.0.0.1
 SCOPUSEYE_BASEURL=http://127.0.0.1:8099 SCOPUSEYE_APIKEY=x scopuseye search 'TITLE(x)'
 ```
 
-The simulator reproduces cursor pagination, quotas, transient errors, ScienceDirect articles and an open-access file host, and is also what the tests run against.
+To download PDFs from the simulator (which runs on 127.0.0.1) set `SCOPUSEYE_OA_ALLOW_PRIVATE=1`. The simulator reproduces cursor pagination, quotas, transient errors, ScienceDirect articles and an open-access file host, and is also what the tests run against.
 
 ## Architecture and development
 

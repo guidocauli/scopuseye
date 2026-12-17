@@ -64,6 +64,23 @@ func SafeName(doi string) string {
 	return s
 }
 
+// FileName è il nome (senza estensione) del file di un DOI. Coincide con
+// SafeName quando la conversione è reversibile (solo la prima "/" diventa
+// "_"); altrimenti si aggiunge un hash del DOI, così due DOI diversi non
+// finiscono mai sullo stesso file.
+func FileName(doi string) string {
+	s := SafeName(doi)
+	lower := strings.ToLower(doi)
+	if s == strings.Replace(lower, "/", "_", 1) {
+		return s
+	}
+	h := sha256.Sum256([]byte(lower))
+	if len(s) > 130 {
+		s = s[:130]
+	}
+	return s + "-" + hex.EncodeToString(h[:5])
+}
+
 func validFormat(f string) bool { return f == "pdf" || f == "xml" }
 
 func acceptFor(f string) string {
@@ -91,7 +108,7 @@ func (e *Engine) savePath(year int, doi, f string, data []byte) (path, sum strin
 	if err = os.MkdirAll(dir, 0o750); err != nil {
 		return
 	}
-	path = filepath.Join(dir, SafeName(doi)+"."+f)
+	path = filepath.Join(dir, FileName(doi)+"."+f)
 	tmp, err := os.CreateTemp(dir, ".part-*")
 	if err != nil {
 		return
@@ -215,6 +232,9 @@ func (e *Engine) Fetch(ctx context.Context, o FetchOpts) (FetchResult, error) {
 	}
 	if !o.Elsevier && !o.OA {
 		return res, errors.New("nessuna fonte abilitata (elsevier|oa)")
+	}
+	if o.Elsevier && e.Client == nil {
+		return res, errNoClient
 	}
 	if o.OA && (e.OA == nil || e.OA.Email == "") {
 		return res, errors.New("la fonte OA richiede unpaywall_email nel profilo (o SCOPUSEYE_UNPAYWALL_EMAIL); in alternativa --source elsevier")

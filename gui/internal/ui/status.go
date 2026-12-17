@@ -15,18 +15,17 @@ import (
 )
 
 type statusTab struct {
-	a      *App
-	quota  *widget.Label
-	stats  *widget.Label
-	tasks  []service.TaskInfo
-	selID  string
-	table  *widget.Table
-	log    *widget.Label
-	bCan   *widget.Button
-	tbusy  atomic.Bool
-	ibusy  atomic.Bool
-	lbusy  atomic.Bool
-	logFor string
+	a     *App
+	quota *widget.Label
+	stats *widget.Label
+	tasks []service.TaskInfo
+	selID string
+	table *widget.Table
+	log   *widget.Label
+	bCan  *widget.Button
+	tbusy atomic.Bool
+	ibusy atomic.Bool
+	lbusy atomic.Bool
 }
 
 func newStatusTab(a *App) *statusTab { return &statusTab{a: a} }

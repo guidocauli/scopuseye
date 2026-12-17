@@ -34,6 +34,10 @@ type Mock struct {
 	ArticleCalls int
 	UnpayCalls   int
 	HTMLAsPDF    bool // l'Article API risponde HTML invece del PDF (solo abstract)
+	// AbsFail: EID per cui Abstract Retrieval risponde sempre 500;
+	// AbsBroken: EID per cui risponde 200 con JSON non valido.
+	AbsFail   map[string]bool
+	AbsBroken map[string]bool
 }
 
 // New avvia un server finto con n documenti (anni 2020..2023 a rotazione).
@@ -80,7 +84,7 @@ func (m *Mock) handle(w http.ResponseWriter, r *http.Request) {
 	m.LastHeaders = r.Header.Clone()
 	if m.Forbidden {
 		m.Mu.Unlock()
-		http.Error(w, `{"error":"Forbidden"}`, 403)
+		http.Error(w, `{"error":"Forbidden"}`, http.StatusForbidden)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/content/search/scopus") {
@@ -170,6 +174,12 @@ func (m *Mock) search(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cursor mancante", 400)
 		return
 	}
+	if strings.Contains(q.Get("query"), "ERRORE(") { // query non valida, come la segnala Elsevier
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"service-error":{"status":{"statusCode":"INVALID_INPUT","statusText":"Error translating query"}}}`))
+		return
+	}
 	off := 0
 	if c := q.Get("cursor"); c != "*" {
 		v, err := strconv.Atoi(strings.TrimPrefix(c, "c"))
@@ -208,6 +218,18 @@ func (m *Mock) search(w http.ResponseWriter, r *http.Request) {
 
 func (m *Mock) abstract(w http.ResponseWriter, r *http.Request) {
 	eid := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+	m.Mu.Lock()
+	fail, broken := m.AbsFail[eid], m.AbsBroken[eid]
+	m.Mu.Unlock()
+	if fail {
+		http.Error(w, `{"service-error":{"status":{"statusCode":"GENERAL_SYSTEM_ERROR"}}}`, http.StatusInternalServerError)
+		return
+	}
+	if broken {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"abstracts-retrieval-response": [rotto`))
+		return
+	}
 	if strings.HasSuffix(eid, "1003") || strings.HasSuffix(r.URL.Path, "/t3") { // 1003 non esiste, neanche via DOI
 		http.NotFound(w, r)
 		return
@@ -259,7 +281,7 @@ func (m *Mock) article(w http.ResponseWriter, r *http.Request) {
 	case i < 0 || i >= m.N:
 		http.NotFound(w, r)
 	case i%4 == 2:
-		http.Error(w, "forbidden", 403)
+		http.Error(w, "forbidden", http.StatusForbidden)
 	case m.HTMLAsPDF:
 		w.Header().Set("Content-Type", "text/html")
 		w.Write([]byte("<html>solo abstract</html>"))
@@ -283,7 +305,7 @@ func (m *Mock) base(r *http.Request) string {
 func (m *Mock) unpaywall(w http.ResponseWriter, r *http.Request) {
 	doi := strings.TrimPrefix(r.URL.Path, "/unpaywall/v2/")
 	if r.URL.Query().Get("email") == "" {
-		http.Error(w, "email mancante", 422)
+		http.Error(w, "email mancante", http.StatusUnprocessableEntity)
 		return
 	}
 	i := idxOfDOI(doi)

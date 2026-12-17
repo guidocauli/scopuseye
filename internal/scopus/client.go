@@ -95,12 +95,31 @@ func New(baseURL, apiKey, instToken string, rps float64) *Client {
 		BaseURL:     strings.TrimRight(baseURL, "/"),
 		APIKey:      apiKey,
 		InstToken:   instToken,
-		HTTP:        &http.Client{Timeout: 60 * time.Second},
+		HTTP:        &http.Client{Timeout: 60 * time.Second, CheckRedirect: StripCredsOnRedirect},
 		MaxRetries:  5,
 		BackoffBase: time.Second,
 		interval:    time.Duration(float64(time.Second) / rps),
 		mem:         map[string]QuotaState{},
 	}
+}
+
+// StripCredsOnRedirect segue al massimo 10 redirect e toglie API key e
+// insttoken quando il redirect cambia host o schema (es. PDF servito da una
+// CDN): net/http rimuove da solo Authorization e Cookie, non le intestazioni
+// personalizzate come X-ELS-APIKey. Un passaggio da https a http è rifiutato.
+func StripCredsOnRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("troppi redirect")
+	}
+	first := via[0].URL
+	if first.Scheme == "https" && req.URL.Scheme != "https" {
+		return fmt.Errorf("redirect da https a %s rifiutato", req.URL.Scheme)
+	}
+	if req.URL.Host != first.Host || req.URL.Scheme != first.Scheme {
+		req.Header.Del("X-ELS-APIKey")
+		req.Header.Del("X-ELS-Insttoken")
+	}
+	return nil
 }
 
 // wait applica il rate limit (spaziatura minima tra richieste).

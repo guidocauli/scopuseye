@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -350,25 +352,41 @@ func cmdExport(args []string) error {
 		return err
 	}
 	defer a.close()
-	f := os.Stdout
+	// formato verificato prima di toccare il file di destinazione
+	if _, err := export.New(*format, io.Discard); err != nil {
+		return err
+	}
+	var dst io.Writer = os.Stdout
+	var tmp *os.File
 	if *out != "" {
-		f, err = os.Create(*out)
+		// scrittura in un file temporaneo accanto alla destinazione, rinominato
+		// solo a esportazione riuscita: un errore non lascia file a metà né
+		// distrugge un file esistente
+		tmp, err = os.CreateTemp(filepath.Dir(*out), ".scopuseye-export-*")
 		if err != nil {
 			return err
 		}
-		defer f.Close()
+		defer os.Remove(tmp.Name())
+		dst = tmp
 	}
-	w, err := export.New(*format, f)
-	if err != nil {
-		return err
-	}
+	w, _ := export.New(*format, dst)
 	n := 0
 	err = a.st.EachDoc(store.DocFilter{JobID: *job, WithRefs: *refs}, func(d model.Document) error {
 		n++
 		return w.Add(d)
 	})
-	if cerr := w.Close(); err == nil {
-		err = cerr
+	if err == nil {
+		err = w.Close()
+	}
+	if tmp != nil {
+		if cerr := tmp.Close(); err == nil {
+			err = cerr
+		}
+		if err == nil {
+			if err = os.Chmod(tmp.Name(), 0o644); err == nil {
+				err = os.Rename(tmp.Name(), *out)
+			}
+		}
 	}
 	if err == nil {
 		logf("esportati %d documenti (%s)", n, time.Now().Format("15:04:05"))

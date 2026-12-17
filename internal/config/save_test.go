@@ -60,3 +60,20 @@ func contains(s, sub string) bool {
 	}
 	return false
 }
+
+func TestEnvDataDirAndUnknownProfile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SCOPUSEYE_CONFIG", filepath.Join(dir, "c.toml"))
+	os.WriteFile(filepath.Join(dir, "c.toml"), []byte("data_dir = \"/da/file\"\ndefault_profile = \"cnr\"\n[profiles.cnr]\napikey = \"K\"\n"), 0o600)
+	t.Setenv("SCOPUSEYE_DATA", filepath.Join(dir, "da-ambiente"))
+	c, err := Load()
+	if err != nil || c.DataDir != filepath.Join(dir, "da-ambiente") {
+		t.Fatalf("SCOPUSEYE_DATA deve prevalere sul file: %q %v", c.DataDir, err)
+	}
+	if _, _, err := c.Resolve("cnrr"); err == nil || !contains(err.Error(), "inesistente") {
+		t.Fatalf("profilo sbagliato: %v", err)
+	}
+	if p, _, err := c.Resolve(""); err != nil || p.APIKey != "K" {
+		t.Fatalf("profilo predefinito: %v", err)
+	}
+}

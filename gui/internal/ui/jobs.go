@@ -304,7 +304,7 @@ func (a *App) newJobDialog(query string) {
 	q.SetMinRowsVisible(4)
 	view := widget.NewSelect([]string{"COMPLETE", "STANDARD"}, nil)
 	view.SetSelected("COMPLETE")
-	byYear := widget.NewCheck("Dividi per anno (necessario oltre ~5000 risultati)", nil)
+	byYear := widget.NewCheck("Dividi per anno (parti più piccole, riprese più rapide)", nil)
 	from, to := widget.NewEntry(), widget.NewEntry()
 	from.SetPlaceHolder("es. 2015")
 	to.SetPlaceHolder("es. 2024")
